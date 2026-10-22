@@ -868,6 +868,36 @@ async def get_book_file(book_id: str, kind: str):
     return FileResponse(path, media_type=spec[1], headers={"Cache-Control": "no-store"})
 
 
+@app.get("/books/{book_id}/versions")
+async def list_book_versions(book_id: str):
+    """The earlier versions saved by updates, oldest first, plus the current
+    one. Version ``version`` is the file set the reader shows now."""
+    rec = store.get_book(book_id)
+    if not rec:
+        return JSONResponse({"error": "Beat book not found."}, status_code=404)
+    return JSONResponse({
+        "current": int(rec.get("version") or 1),
+        "versions": rec.get("versions") or [],
+    })
+
+
+@app.get("/books/{book_id}/versions/{n}/files/{kind}")
+async def get_book_version_file(book_id: str, n: int, kind: str):
+    """One file of an earlier version, by the same names as ``/files/{kind}``."""
+    rec = store.get_book(book_id)
+    if not rec:
+        return JSONResponse({"error": "Beat book not found."}, status_code=404)
+    spec = _BOOK_FILES.get(kind)
+    if spec is None:
+        return JSONResponse({"error": f"Unknown file '{kind}'."}, status_code=404)
+    if n not in {v.get("n") for v in (rec.get("versions") or [])}:
+        return JSONResponse({"error": "No such version."}, status_code=404)
+    path = store.version_dir(rec["stem"], n) / f"{rec['stem']}{spec[0]}"
+    if not path.is_file():
+        return JSONResponse({"error": "Not available for this version."}, status_code=404)
+    return FileResponse(path, media_type=spec[1], headers={"Cache-Control": "no-store"})
+
+
 @app.get("/books/{book_id}/docx")
 async def download_book_docx(book_id: str):
     """Convert the canonical beat-book Markdown to a Word document on demand."""
@@ -961,9 +991,9 @@ async def delete_book_endpoint(book_id: str):
     if not rec:
         return JSONResponse({"error": "Beat book not found."}, status_code=404)
     job = book_jobs.get(book_id)
-    if rec.get("status") == "generating" and job and not job.done.is_set():
+    if rec.get("status") in ("generating", "updating") and job and not job.done.is_set():
         return JSONResponse(
-            {"error": "Cannot delete a beat book while it is generating."},
+            {"error": f"Cannot delete a beat book while it is {rec['status']}."},
             status_code=409,
         )
     removed = store.delete_book(book_id)
@@ -975,6 +1005,7 @@ async def delete_book_endpoint(book_id: str):
             except OSError:
                 pass
         shutil.rmtree(SANDBOX_ROOT / book_id, ignore_errors=True)
+        store.delete_versions(stem)
     book_jobs.pop(book_id, None)
     return JSONResponse({"ok": True})
 
