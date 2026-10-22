@@ -538,7 +538,7 @@ def test_adding_stories_revises_the_book_and_saves_the_old_one(tmp_path, monkeyp
 
     rec = store.get_book(book["id"])
     assert rec["status"] == "ready" and rec["version"] == 2 and rec["update_error"] == ""
-    assert rec["num_stories"] == 6
+    assert rec["num_stories"] == 6 and rec["opened_at"] is None     # shown as unread again
     assert [(v["n"], v["kind"]) for v in rec["versions"]] == [(1, "initial")]
     assert rec["last_update"]["kind"] == "stories" and rec["last_update"]["stories_added"] == 2
 

@@ -23,6 +23,10 @@
   let isNavTicking = false;
   let currentBookId = null;
   let bookWarning = "";        // why the draft check thinks this book is damaged
+  // What the library knows about this book's updates: its version number, the
+  // last update's summary, and why the last attempt didn't go through.
+  let bookUpdate = { version: 1, last: null, error: "" };
+  let onUpdateRequested = null;  // (kind) => void, given by the app shell
   let calibration = null;       // per-corpus similarity threshold block
   let sourcingStats = null;     // counts of cited / web / unsourced claims
   let manifestCache = null;     // lazily loaded <stem>.manifest.json
@@ -972,6 +976,121 @@
     return i === -1 ? extra + html : html.slice(0, i + 5) + extra + html.slice(i + 5);
   }
 
+  // The "version N" notice (a details element that loads its record when
+  // opened) and the note shown after an update that failed. The body is filled
+  // in by loadUpdateChanges: the sanitizer drops ids and relative links.
+  function renderUpdateNotice() {
+    const parts = [];
+    if (bookUpdate.error) {
+      parts.push(`<div class="book-update-note book-update-failed" role="alert"><strong>The last update didn't go through.</strong> ${escapeHtml(bookUpdate.error)} This version of the book is unchanged.</div>`);
+    }
+    if (bookUpdate.version > 1) {
+      const last = bookUpdate.last || {};
+      const when = last.at ? new Date(last.at * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
+      const bits = [];
+      if (last.stories_added) bits.push(`${last.stories_added} ${last.stories_added === 1 ? 'story' : 'stories'} added`);
+      if (last.facts_added) bits.push(`${last.facts_added} web ${last.facts_added === 1 ? 'fact' : 'facts'} added`);
+      if (last.lines_added) bits.push(`${last.lines_added} ${last.lines_added === 1 ? 'line' : 'lines'} of new text`);
+      parts.push(`<details class="book-update-note"><summary><strong>Version ${bookUpdate.version}</strong>`
+        + `${when ? ` · updated ${escapeHtml(when)}` : ''}${bits.length ? ` · ${escapeHtml(bits.join(', '))}` : ''}`
+        + ` · what changed</summary><div class="book-update-body">Loading…</div></details>`);
+    }
+    return parts.join('');
+  }
+
+  function mkEl(tag, text, className) {
+    const node = document.createElement(tag);
+    if (text != null) node.textContent = text;
+    if (className) node.className = className;
+    return node;
+  }
+
+  function appendList(body, heading, items, limit) {
+    if (!items.length) return;
+    body.appendChild(mkEl('h4', heading));
+    const ul = mkEl('ul');
+    items.slice(0, limit).forEach(text => ul.appendChild(mkEl('li', text)));
+    if (items.length > limit) ul.appendChild(mkEl('li', `…and ${items.length - limit} more`, 'muted'));
+    body.appendChild(ul);
+  }
+
+  async function loadUpdateChanges(details) {
+    const body = details.querySelector('.book-update-body');
+    if (!body || body.dataset.loaded) return;
+    body.dataset.loaded = '1';
+    const id = currentBookId;
+    try {
+      if (!manifestCache) {
+        const r = await fetch(bookFile('manifest'));
+        if (!r.ok) throw new Error('no manifest');
+        manifestCache = await r.json();
+      }
+      const up = manifestCache.update;
+      if (!up) throw new Error('no update record');
+      body.textContent = '';
+      appendList(body, 'Stories added',
+        (up.stories_added || []).map(s => `${s.title || 'Untitled'} (filed under ${s.topic})`), 25);
+      appendList(body, 'Skipped as already in the book',
+        (up.duplicates_dropped || []).map(d => d.title || 'Untitled'), 25);
+      const diff = (up.changes && up.changes.unified_diff) || '';
+      appendList(body, 'New text',
+        diff.split('\n').filter(l => l.startsWith('+') && !l.startsWith('+++')).map(l => l.slice(1).trim()).filter(Boolean), 40);
+      if (up.preservation && up.preservation.claims_before != null) {
+        body.appendChild(mkEl('p', `Every one of the ${up.preservation.claims_before} claims in the previous version is still in this one.`, 'muted'));
+      }
+      try {
+        const vr = await fetch(`/books/${encodeURIComponent(id)}/versions`);
+        const vs = vr.ok ? (await vr.json()).versions || [] : [];
+        if (vs.length && id === currentBookId) {
+          body.appendChild(mkEl('h4', 'Earlier versions'));
+          const row = mkEl('div', null, 'book-update-versions');
+          vs.forEach(v => {
+            const a = mkEl('a', `Version ${v.n}`);
+            a.href = `/books/${encodeURIComponent(id)}/versions/${v.n}/files/markdown`;
+            a.target = '_blank'; a.rel = 'noopener';
+            row.appendChild(a);
+          });
+          body.appendChild(row);
+        }
+      } catch (e) { /* the list of versions is a convenience */ }
+    } catch (e) {
+      body.textContent = 'The record of this update is not available.';
+    }
+  }
+
+  // ── Update menu ─────────────────────────────────────────────────────────
+  let updateMenuEl = null;
+  function closeUpdateMenu() {
+    if (updateMenuEl) { updateMenuEl.remove(); updateMenuEl = null; document.removeEventListener('click', closeUpdateMenu); }
+  }
+  function openUpdateMenu(button) {
+    closeUpdateMenu();
+    const choices = [
+      ['stories', 'Add stories…', 'Work newer coverage into the book without changing what it says'],
+      ['research', 'Refresh web research…', 'Look for what has happened since, and add facts that check out'],
+    ];
+    updateMenuEl = document.createElement('div');
+    updateMenuEl.className = 'book-menu';
+    updateMenuEl.setAttribute('role', 'menu');
+    choices.forEach(([kind, label, hint]) => {
+      const item = mkEl('button', label, 'book-menu-item has-hint');
+      item.type = 'button';
+      item.setAttribute('role', 'menuitem');
+      item.appendChild(mkEl('span', hint, 'book-menu-hint'));
+      item.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeUpdateMenu();
+        if (onUpdateRequested) onUpdateRequested(kind);
+      });
+      updateMenuEl.appendChild(item);
+    });
+    document.body.appendChild(updateMenuEl);
+    const r = button.getBoundingClientRect();
+    updateMenuEl.style.top = `${r.bottom + 4}px`;
+    updateMenuEl.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - 260))}px`;
+    setTimeout(() => document.addEventListener('click', closeUpdateMenu), 0);
+  }
+
   function renderWarning() {
     if (!bookWarning) return '';
     return `<div class="book-damaged" role="alert"><strong>This book may be damaged.</strong> ${escapeHtml(bookWarning)} This usually happens when a model writes out its reasoning in the answer. Rebuild it, or build it with a different writing model. See "How this book was made" for which model wrote it.</div>`;
@@ -1175,7 +1294,7 @@
     html = html
       .replace(/\[\[PV:[^\]]*\]\]/g, '<span class="claim">')
       .replace(/\[\[(?:WEB|CITE)[^\]]*\]\]/g, '');
-    html = insertAfterFirstH1(html, renderWarning() + renderSourcingSummary());
+    html = insertAfterFirstH1(html, renderUpdateNotice() + renderWarning() + renderSourcingSummary());
     if (Object.keys(sourcesByKey).length > 0) html += renderFootnotesSection(sourcesByKey);
 
     const contentEl = $('reader-content');
@@ -1197,7 +1316,7 @@
       return;
     }
     const contentEl = $('reader-content');
-    setHtml(contentEl, insertAfterFirstH1(marked.parse(markdown), renderWarning()));
+    setHtml(contentEl, insertAfterFirstH1(marked.parse(markdown), renderUpdateNotice() + renderWarning()));
     contentEl.querySelectorAll('h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote, table, pre').forEach((el, i) => {
       el.classList.add('fade-in');
       el.style.animationDelay = `${i * 0.03}s`;
@@ -1227,6 +1346,15 @@
     }
     currentBookId = opts.id || null;
     bookWarning = opts.warning || "";
+    bookUpdate = { version: opts.version || 1, last: opts.lastUpdate || null, error: opts.updateError || "" };
+    onUpdateRequested = opts.onUpdate || null;
+    closeUpdateMenu();
+    const upBtn = $('reader-update');
+    if (upBtn) {
+      upBtn.hidden = !currentBookId || !onUpdateRequested;
+      upBtn.disabled = !!opts.updating;
+      upBtn.title = opts.updating ? 'This beat book is being updated' : 'Add new stories to this beat book, or refresh its web research';
+    }
     $('reader-content').innerHTML = '<p class="reader-loading">Loading…</p>';
     $('reader-content').classList.remove('show-sourcing');
     const howBtn = $('reader-howmade');
@@ -1273,6 +1401,13 @@
     if (closeBtn) closeBtn.addEventListener('click', closeArticle);
     const howBtn = $('reader-howmade');
     if (howBtn) howBtn.addEventListener('click', (e) => { e.stopPropagation(); openManifest(); });
+    const upBtn = $('reader-update');
+    if (upBtn) upBtn.addEventListener('click', (e) => { e.stopPropagation(); openUpdateMenu(upBtn); });
+    // A version notice loads its record the first time it is opened.
+    document.addEventListener('toggle', (e) => {
+      const d = e.target;
+      if (d && d.matches && d.matches('details.book-update-note') && d.open) loadUpdateChanges(d);
+    }, true);
     const secBtn = $('currentSectionBtn');
     if (secBtn) secBtn.addEventListener('click', toggleSectionMenu);
 

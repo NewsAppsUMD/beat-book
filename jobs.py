@@ -1016,6 +1016,7 @@ async def run_update(
         store.update_book(
             book_id, status="ready", version=n + 1, selected_topics=topics, num_topics=len(topics),
             num_stories=len(stories_all), update_error="", warning=" ".join(verdict["problems"]),
+            opened_at=None,                  # new material: show the book as unread again
             last_update={"kind": kind, "at": time.time(),
                          "stories_added": len(merge.new_indices) if adding else 0,
                          "facts_added": manifest["update"]["facts_added"],
