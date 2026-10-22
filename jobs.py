@@ -203,6 +203,206 @@ def _title_from_markdown(md: str) -> Optional[str]:
     return None
 
 
+def _record_stage(manifest: dict, name: str, started: float) -> None:
+    manifest["stages"][name] = {"started_at": started, "seconds": round(time.time() - started, 1)}
+
+
+async def _run_research_step(
+    *,
+    markdown: str,
+    filename: str,
+    sandbox_dir: Path,
+    anthropic_key: str,
+    emit: Callable[[dict], Awaitable[None]],
+    research_trace: dict,
+    manifest: dict,
+    web_research: bool = True,
+    prior_facts: Optional[List[dict]] = None,
+    refresh: bool = False,
+) -> str:
+    """Run the research agent on ``markdown`` and return the revised book, or
+    ``markdown`` unchanged when research is off or fails. Records the
+    draft-to-final diff in ``manifest["research_changes"]``.
+
+    ``prior_facts`` and ``refresh`` are for updating an existing book: the
+    facts it already has are not re-added, and the agent is told to look for
+    what has happened since."""
+    research_result: str | None = None
+    if not web_research:
+        await emit({"type": "research_skipped"})
+    else:
+        await emit({"type": "research_started", "filename": filename})
+        (sandbox_dir / filename).write_text(markdown, encoding="utf-8")
+
+        async def on_research_progress(stage, detail):
+            await emit({"type": "research_progress", "stage": stage, "detail": detail})
+
+        async def on_research_tool_status(tool_name, desc, detail):
+            await emit({"type": "research_tool_status", "tool_name": tool_name, "tool": desc, "detail": detail})
+
+        async def on_research_text(text):
+            await emit({"type": "research_message", "text": text})
+
+        extra = {}
+        if prior_facts:
+            extra["prior_facts"] = prior_facts
+        if refresh:
+            extra["refresh"] = True
+        try:
+            research_result = await run_research_agent(
+                sandbox_dir=sandbox_dir,
+                markdown_filename=filename,
+                anthropic_api_key=anthropic_key,
+                on_progress=on_research_progress,
+                on_tool_status=on_research_tool_status,
+                on_text=on_research_text,
+                trace=research_trace,
+                **extra,
+            )
+        except Exception as e:
+            traceback.print_exc()
+            manifest["errors"].append(f"research: {type(e).__name__}: {e}")
+            await emit({"type": "error",
+                        "text": f"Research agent failed ({type(e).__name__}: {e}). Using draft."})
+
+    # The research agent receives the draft in its sandbox, enriches it with
+    # web research, and returns the full revised document. Use it directly
+    # when available; fall back to the unenriched draft otherwise.
+    if research_result and research_result.strip():
+        revised_markdown = research_result
+    else:
+        revised_markdown = markdown
+
+    if web_research:
+        await emit({"type": "research_complete"})
+    manifest["research_changes"] = _draft_diff(markdown, revised_markdown)
+    return revised_markdown
+
+
+async def _run_citation_step(
+    *,
+    stories: List[dict],
+    embed_client,
+    chat_provider: ChatProvider,
+    draft_markdown: str,
+    revised_markdown: str,
+    research_trace: dict,
+    manifest: dict,
+    emit: Callable[[dict], Awaitable[None]],
+):
+    """Match every claim in ``revised_markdown`` to passages in ``stories``.
+
+    Returns ``(entries, sources)`` for the caller to write, or ``None`` when
+    citations were skipped (no embedding provider) or failed. In both cases
+    the reason is recorded in ``manifest["errors"]`` and emitted, and the book
+    is still usable as raw Markdown."""
+    loop = asyncio.get_event_loop()
+
+    async def on_heartbeat():
+        await emit({"type": "heartbeat"})
+
+    if embed_client is None:
+        manifest["errors"].append("citations: embedding provider not configured")
+        print("[jobs] embed_client is None — skipping citation matching "
+              "(see the traceback near job start, if any, for why construction failed)", flush=True)
+        await emit({"type": "error",
+                    "text": "Embedding provider not configured; skipping citation matching."})
+        return None
+
+    cpq: _queue.Queue = _queue.Queue()
+    # Each matcher step, when it began and its last message, for the
+    # build timeline.
+    cite_steps: list = []
+
+    def on_matcher_progress(stage, fraction, detail):
+        if not cite_steps or cite_steps[-1]["stage"] != stage:
+            cite_steps.append({"t": round(time.time(), 1), "stage": stage, "detail": detail})
+        else:
+            cite_steps[-1]["detail"] = detail
+        cpq.put({"stage": stage, "fraction": fraction, "detail": detail})
+
+    def run_matcher():
+        source_embeddings = embed_source_stories(stories, embed_client, on_matcher_progress)
+        entries = markdown_to_beatbook_entries(
+            revised_markdown, source_embeddings, embed_client, on_matcher_progress,
+            draft_markdown=draft_markdown,
+        )
+        entries.setdefault("stats", {})["web_basis"] = tag_web_facts(entries, research_trace)
+        # A claim that someone won, lost or was fired needs a passage
+        # that says so, not just one about the same race or dispute.
+        outcomes_dropped = check_outcomes(entries, source_embeddings)
+        # Facts the embedding match missed: cite a story stretch that
+        # states the same names, figures and dates.
+        on_matcher_progress("anchors", 0.9, "Looking for names, figures and dates in the stories…")
+        anchored = add_anchor_evidence(entries, source_embeddings)
+        # Sort what is still unsourced into facts, analysis and suggestions.
+        on_matcher_progress("sorting", 0.95, "Separating facts from analysis…")
+        sorting = classify_claims(entries, chat_provider)
+        # Facts just below the cutoff: cite a passage that shares a
+        # distinctive figure or date, or two names, with the claim.
+        # Outcomes are checked again for the claims this cites.
+        near_cited = add_near_evidence(entries, source_embeddings)
+        check_outcomes(entries, source_embeddings)
+        # A claim that pins the opposite outcome on a person than a story
+        # does ("Steele won" against "Steele lost") is flagged, not cited.
+        contradicted = check_contradictions(entries, source_embeddings)
+        recount(entries)
+        entries["stats"]["claim_sorting"] = sorting
+        entries["stats"]["unsourced_reasons"] = explain_unsourced(entries, source_embeddings)
+        entries["stats"]["cited_by_anchors"] = anchored
+        entries["stats"]["near_added"] = near_cited
+        entries["stats"]["contradicted"] = contradicted
+        # The anchor pass cites some of the dropped claims again, from a
+        # stretch that does report the outcome; count what's left.
+        entries["stats"]["outcome_dropped"] = outcomes_dropped
+        entries["stats"]["outcome_not_stated"] = sum(
+            1 for e in entries.get("entries", []) if e.get("outcome_not_stated"))
+        sources = build_sources_file(stories, source_embeddings)
+        return entries, sources
+
+    await emit({"type": "citation_progress", "stage": "starting",
+                "fraction": 0.0, "detail": "Embedding source passages…"})
+
+    future = loop.run_in_executor(None, run_matcher)
+    last_sent = loop.time()
+    while not future.done():
+        try:
+            msg = cpq.get_nowait()
+            await emit({"type": "citation_progress", **msg})
+            last_sent = loop.time()
+        except _queue.Empty:
+            # A slow embedding batch (e.g. local CPU-bound Ollama) can
+            # leave the queue empty for a long stretch; without bytes
+            # flowing, a proxy can treat the WebSocket as dead.
+            if loop.time() - last_sent > 10:
+                await on_heartbeat()
+                last_sent = loop.time()
+            await asyncio.sleep(0.15)
+    while not cpq.empty():
+        msg = cpq.get_nowait()
+        await emit({"type": "citation_progress", **msg})
+
+    try:
+        entries, sources = future.result()
+    except Exception as e:
+        traceback.print_exc()
+        manifest["errors"].append(f"citations: {type(e).__name__}: {e}")
+        await emit({"type": "error",
+                    "text": f"Citation matching failed: {e}. The raw Markdown is still available."})
+        return None
+
+    manifest["citations"] = {
+        "calibration": entries.get("calibration", {}),
+        "stats": entries.get("stats", {}),
+        "steps": cite_steps,
+    }
+    if hasattr(embed_client, "stats"):
+        # How many embeddings came from the disk cache (embed_cache.py).
+        manifest["citations"]["embedding_cache"] = {k: v for k, v in embed_client.stats().items() if k != "file"}
+    manifest.setdefault("research_changes", {})["replaced_claims"] = entries.get("replaced_draft_claims", [])
+    return entries, sources
+
+
 async def run_generation(
     book_id: str,
     pipeline_result: Any,
@@ -283,7 +483,7 @@ async def run_generation(
     manifest_path = OUTPUT_DIR / f"{stem}.manifest.json"
 
     def _stage(name: str, started: float) -> None:
-        manifest["stages"][name] = {"started_at": started, "seconds": round(time.time() - started, 1)}
+        _record_stage(manifest, name, started)
 
     def _save_manifest(status: str) -> None:
         manifest["status"] = status
@@ -345,53 +545,14 @@ async def run_generation(
         (OUTPUT_DIR / f"{stem}.draft.md").write_text(markdown, encoding="utf-8")
         t_research = time.time()
 
-        # 2. Run research sequentially on the real draft, unless the
-        #    reporter turned web research off.
-        research_result: str | None = None
-        if not web_research:
-            await emit({"type": "research_skipped"})
-        else:
-            await emit({"type": "research_started", "filename": filename})
-            (sandbox_dir / filename).write_text(markdown, encoding="utf-8")
-
-            async def on_research_progress(stage, detail):
-                await emit({"type": "research_progress", "stage": stage, "detail": detail})
-
-            async def on_research_tool_status(tool_name, desc, detail):
-                await emit({"type": "research_tool_status", "tool_name": tool_name, "tool": desc, "detail": detail})
-
-            async def on_research_text(text):
-                await emit({"type": "research_message", "text": text})
-
-            try:
-                research_result = await run_research_agent(
-                    sandbox_dir=sandbox_dir,
-                    markdown_filename=filename,
-                    anthropic_api_key=anthropic_key,
-                    on_progress=on_research_progress,
-                    on_tool_status=on_research_tool_status,
-                    on_text=on_research_text,
-                    trace=research_trace,
-                )
-            except Exception as e:
-                traceback.print_exc()
-                manifest["errors"].append(f"research: {type(e).__name__}: {e}")
-                await emit({"type": "error",
-                            "text": f"Research agent failed ({type(e).__name__}: {e}). Using draft."})
-
-        # 3. The research agent receives the draft beat book in its sandbox,
-        #    enriches it with web research, and returns the full revised
-        #    document. Use it directly when available; fall back to the
-        #    unenriched draft otherwise.
-        if research_result and research_result.strip():
-            revised_markdown = research_result
-        else:
-            revised_markdown = markdown
-
+        # 2-3. Research the draft (unless the reporter turned web research off)
+        #      and take the revised book when there is one.
+        revised_markdown = await _run_research_step(
+            markdown=markdown, filename=filename, sandbox_dir=sandbox_dir,
+            anthropic_key=anthropic_key, emit=emit, research_trace=research_trace,
+            manifest=manifest, web_research=web_research)
         if web_research:
-            await emit({"type": "research_complete"})
             _stage("research", t_research)
-        manifest["research_changes"] = _draft_diff(markdown, revised_markdown)
 
         # 4. Canonical markdown.
         (OUTPUT_DIR / filename).write_text(revised_markdown, encoding="utf-8")
@@ -421,120 +582,26 @@ async def run_generation(
                 "stem": stem,
             })
 
-        # 5. Citation matching (OpenAI embeddings). If unavailable, the book is
-        #    still usable as raw markdown — mark ready and deliver it.
-        if embed_client is None:
-            manifest["errors"].append("citations: embedding provider not configured")
-            print("[jobs] embed_client is None — skipping citation matching "
-                  "(see the traceback near job start, if any, for why construction failed)", flush=True)
-            await emit({"type": "error",
-                        "text": "Embedding provider not configured; skipping citation matching."})
-            _finish_ready()
-            await _emit_beat_book()
-            book_written = True
-            return
-
-        stories = pipeline_result.stories
-        cpq: _queue.Queue = _queue.Queue()
+        # 5. Citation matching (embeddings). If unavailable, the book is
+        #    still usable as raw markdown - mark ready and deliver it.
         t_cite = time.time()
-        # Each matcher step, when it began and its last message, for the
-        # build timeline.
-        cite_steps: list = []
-
-        def on_matcher_progress(stage, fraction, detail):
-            if not cite_steps or cite_steps[-1]["stage"] != stage:
-                cite_steps.append({"t": round(time.time(), 1), "stage": stage, "detail": detail})
-            else:
-                cite_steps[-1]["detail"] = detail
-            cpq.put({"stage": stage, "fraction": fraction, "detail": detail})
-
-        def run_matcher():
-            source_embeddings = embed_source_stories(stories, embed_client, on_matcher_progress)
-            entries = markdown_to_beatbook_entries(
-                revised_markdown, source_embeddings, embed_client, on_matcher_progress,
-                draft_markdown=markdown,
-            )
-            entries.setdefault("stats", {})["web_basis"] = tag_web_facts(entries, research_trace)
-            # A claim that someone won, lost or was fired needs a passage
-            # that says so, not just one about the same race or dispute.
-            outcomes_dropped = check_outcomes(entries, source_embeddings)
-            # Facts the embedding match missed: cite a story stretch that
-            # states the same names, figures and dates.
-            on_matcher_progress("anchors", 0.9, "Looking for names, figures and dates in the stories…")
-            anchored = add_anchor_evidence(entries, source_embeddings)
-            # Sort what is still unsourced into facts, analysis and suggestions.
-            on_matcher_progress("sorting", 0.95, "Separating facts from analysis…")
-            sorting = classify_claims(entries, chat_provider)
-            # Facts just below the cutoff: cite a passage that shares a
-            # distinctive figure or date, or two names, with the claim.
-            # Outcomes are checked again for the claims this cites.
-            near_cited = add_near_evidence(entries, source_embeddings)
-            check_outcomes(entries, source_embeddings)
-            # A claim that pins the opposite outcome on a person than a story
-            # does ("Steele won" against "Steele lost") is flagged, not cited.
-            contradicted = check_contradictions(entries, source_embeddings)
-            recount(entries)
-            entries["stats"]["claim_sorting"] = sorting
-            entries["stats"]["unsourced_reasons"] = explain_unsourced(entries, source_embeddings)
-            entries["stats"]["cited_by_anchors"] = anchored
-            entries["stats"]["near_added"] = near_cited
-            entries["stats"]["contradicted"] = contradicted
-            # The anchor pass cites some of the dropped claims again, from a
-            # stretch that does report the outcome; count what's left.
-            entries["stats"]["outcome_dropped"] = outcomes_dropped
-            entries["stats"]["outcome_not_stated"] = sum(
-                1 for e in entries.get("entries", []) if e.get("outcome_not_stated"))
-            sources = build_sources_file(stories, source_embeddings)
-            return entries, sources
-
-        await emit({"type": "citation_progress", "stage": "starting",
-                    "fraction": 0.0, "detail": "Embedding source passages…"})
-
-        future = loop.run_in_executor(None, run_matcher)
-        last_sent = loop.time()
-        while not future.done():
-            try:
-                msg = cpq.get_nowait()
-                await emit({"type": "citation_progress", **msg})
-                last_sent = loop.time()
-            except _queue.Empty:
-                # A slow embedding batch (e.g. local CPU-bound Ollama) can
-                # leave the queue empty for a long stretch; without bytes
-                # flowing, a proxy can treat the WebSocket as dead.
-                if loop.time() - last_sent > 10:
-                    await on_heartbeat()
-                    last_sent = loop.time()
-                await asyncio.sleep(0.15)
-        while not cpq.empty():
-            msg = cpq.get_nowait()
-            await emit({"type": "citation_progress", **msg})
-
-        try:
-            entries, sources = future.result()
-        except Exception as e:
-            traceback.print_exc()
-            manifest["errors"].append(f"citations: {type(e).__name__}: {e}")
-            await emit({"type": "error",
-                        "text": f"Citation matching failed: {e}. The raw Markdown is still available."})
+        cited = await _run_citation_step(
+            stories=pipeline_result.stories, embed_client=embed_client,
+            chat_provider=chat_provider, draft_markdown=markdown,
+            revised_markdown=revised_markdown, research_trace=research_trace,
+            manifest=manifest, emit=emit)
+        if cited is None:
+            # Skipped or failed; the reason is in the manifest and was emitted.
             _finish_ready()
             await _emit_beat_book()
             book_written = True
             return
-
+        entries, sources = cited
         (OUTPUT_DIR / f"{stem}.json").write_text(
             json.dumps(entries, indent=2, ensure_ascii=False), encoding="utf-8")
         (OUTPUT_DIR / f"{stem}_sources.json").write_text(
             json.dumps(sources, indent=2, ensure_ascii=False), encoding="utf-8")
         _stage("citations", t_cite)
-        manifest["citations"] = {
-            "calibration": entries.get("calibration", {}),
-            "stats": entries.get("stats", {}),
-            "steps": cite_steps,
-        }
-        if hasattr(embed_client, "stats"):
-            # How many embeddings came from the disk cache (embed_cache.py).
-            manifest["citations"]["embedding_cache"] = {k: v for k, v in embed_client.stats().items() if k != "file"}
-        manifest["research_changes"]["replaced_claims"] = entries.get("replaced_draft_claims", [])
 
         _finish_ready()
         await _emit_beat_book()
