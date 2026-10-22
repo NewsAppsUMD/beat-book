@@ -764,7 +764,7 @@ async def run_update(
                 _write_json(sandbox_dir / "update_failed.json", {"kind": kind, "reason": text, **details})
             except Exception:
                 traceback.print_exc()
-        await emit({"type": "error", "text": text})
+        await emit({"type": "error", "text": text, "update": True})
         await emit({"type": "status", "status": "ready"})
 
     if kind not in UPDATE_KINDS:
@@ -1023,7 +1023,8 @@ async def run_update(
                          "lines_added": changes["lines_added"]})
         await emit({"type": "beat_book_markdown_saved", "filename": filename})
         if not verdict["ok"]:
-            await emit({"type": "error", "text": "This book may be damaged. " + " ".join(verdict["problems"])})
+            await emit({"type": "error", "update": True,
+                        "text": "This book may be damaged. " + " ".join(verdict["problems"])})
         await emit({"type": "update_done", "kind": kind, "version": n + 1,
                     "stories_added": len(merge.new_indices) if adding else 0,
                     "duplicates": merge.duplicates if adding else [],
@@ -1061,7 +1062,7 @@ async def generation_worker(job_queue: asyncio.Queue, book_jobs: dict) -> None:
                     traceback.print_exc()
                     store.update_book(book_id, status="ready", update_error="internal error")
                     try:
-                        await emit({"type": "error", "text": "Internal error during the update."})
+                        await emit({"type": "error", "text": "Internal error during the update.", "update": True})
                     except Exception:
                         pass
                 finally:

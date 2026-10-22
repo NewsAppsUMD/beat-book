@@ -396,7 +396,9 @@
           break;
         case "error":
           // A failed update leaves the book ready and unchanged; the server follows this with status "ready".
-          if (books.get(id) && books.get(id).status === "updating") { updateFailures.set(id, msg.text || "The update didn't go through."); break; }
+          // The server tags these, so a socket that connects after the update has finished (and so first hears
+          // "ready") still reads the error as the update's, not as a failed book.
+          if (msg.update || (books.get(id) && books.get(id).status === "updating")) { updateFailures.set(id, msg.text || "The update didn't go through."); break; }
           setBookStatus(id, "failed", msg.text);
           if (drive) { setGenerating("Something went wrong", msg.text || "Please try again."); setShimmerIndeterminate(); showGeneratingActions(null); }
           break;

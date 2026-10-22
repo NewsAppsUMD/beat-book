@@ -596,7 +596,9 @@ def test_a_revision_that_loses_a_sentence_leaves_the_book_untouched(tmp_path, mo
     assert not store.version_dir(book["stem"], 1).exists()
     failed = json.loads((tmp_path / "sandboxes" / book["id"] / "update_failed.json").read_text())
     assert failed["missing"] == ["The city council voted to approve the parks department budget in March."]
-    assert events[-2]["type"] == "error" and events[-1] == {"type": "status", "status": "ready"}
+    # Tagged as the update's, so a client that connects late can tell it from a failed build.
+    assert events[-2]["type"] == "error" and events[-2]["update"] is True
+    assert events[-1] == {"type": "status", "status": "ready"}
 
 
 def test_a_changed_title_is_put_back(tmp_path, monkeypatch):

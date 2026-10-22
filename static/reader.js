@@ -1034,7 +1034,8 @@
         (up.duplicates_dropped || []).map(d => d.title || 'Untitled'), 25);
       const diff = (up.changes && up.changes.unified_diff) || '';
       appendList(body, 'New text',
-        diff.split('\n').filter(l => l.startsWith('+') && !l.startsWith('+++')).map(l => l.slice(1).trim()).filter(Boolean), 40);
+        diff.split('\n').filter(l => l.startsWith('+') && !l.startsWith('+++'))
+          .map(l => l.slice(1).trim().replace(/^([-*+]|\d+[.)])\s+/, '')).filter(Boolean), 40);
       if (up.preservation && up.preservation.claims_before != null) {
         body.appendChild(mkEl('p', `Every one of the ${up.preservation.claims_before} claims in the previous version is still in this one.`, 'muted'));
       }

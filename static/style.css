@@ -2244,4 +2244,4 @@ details[open] > .bt-stage-head .bt-chevron { transform: rotate(180deg); }
 .book-update-body ul { margin: 0.2rem 0 0; padding-left: 1.2rem; }
 .book-update-body li { margin: 0.2rem 0; }
 .book-update-body .muted { color: var(--text-faint); }
-.book-update-versions a { margin-right: 0.8rem; }
+.book-update-versions a { margin-right: 0.8rem; color: var(--accent); text-decoration: underline; }
