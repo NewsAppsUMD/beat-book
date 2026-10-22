@@ -166,8 +166,8 @@ def _draft_diff(draft: str, final: str) -> dict:
 # accepted fact means text reached the book without that check, and is
 # labeled "unverified"; the evaluation treats any as a failure.
 
-def tag_web_facts(entries: dict, research_trace: dict) -> Dict[str, int]:
-    facts = research_trace.get("facts_accepted") or []
+def _fact_keys(facts: List[dict]) -> Dict[str, dict]:
+    """Each accepted fact by the claim keys its inserted text produces."""
     by_key: Dict[str, dict] = {}
     for f in facts:
         # A fact inserted as a bullet is one claim however many sentences it
@@ -177,6 +177,32 @@ def tag_web_facts(entries: dict, research_trace: dict) -> Dict[str, int]:
         for seg in _segment_markdown(f.get("text", "")):
             if seg["needs_embedding"]:
                 by_key[_claim_key(seg["content"])] = f
+    return by_key
+
+
+def mark_prior_web_facts(entries: dict, prior_facts: List[dict]) -> int:
+    """Label as web claims the entries that earlier research runs inserted.
+
+    The matcher calls a claim web when it is missing from the draft it was
+    given. In an update the draft is the existing book, which already holds
+    those facts, so they would pass as the reporter's own stories' claims.
+    Returns how many entries were relabeled."""
+    by_key = _fact_keys(prior_facts)
+    n = 0
+    for e in entries.get("entries", []):
+        if e.get("passthrough") or e.get("provenance") == "web":
+            continue
+        if _claim_key(e.get("content", "")) in by_key:
+            e["provenance"] = "web"
+            e["origin"] = "research"
+            n += 1
+    entries.setdefault("stats", {})["research_added"] = entries.get("stats", {}).get("research_added", 0) + n
+    return n
+
+
+def tag_web_facts(entries: dict, research_trace: dict) -> Dict[str, int]:
+    facts = research_trace.get("facts_accepted") or []
+    by_key = _fact_keys(facts)
     counts = {"quoted": 0, "unverified": 0}
     for e in entries.get("entries", []):
         if e.get("provenance") != "web":
@@ -289,8 +315,12 @@ async def _run_citation_step(
     research_trace: dict,
     manifest: dict,
     emit: Callable[[dict], Awaitable[None]],
+    prior_facts: Optional[List[dict]] = None,
 ):
     """Match every claim in ``revised_markdown`` to passages in ``stories``.
+
+    ``prior_facts`` are web facts inserted by earlier runs on this book; their
+    claims stay labeled as web claims with their quotes and pages.
 
     Returns ``(entries, sources)`` for the caller to write, or ``None`` when
     citations were skipped (no embedding provider) or failed. In both cases
@@ -327,7 +357,12 @@ async def _run_citation_step(
             revised_markdown, source_embeddings, embed_client, on_matcher_progress,
             draft_markdown=draft_markdown,
         )
-        entries.setdefault("stats", {})["web_basis"] = tag_web_facts(entries, research_trace)
+        trace_for_tags = research_trace
+        if prior_facts:
+            mark_prior_web_facts(entries, prior_facts)
+            trace_for_tags = {**research_trace,
+                              "facts_accepted": list(prior_facts) + list(research_trace.get("facts_accepted") or [])}
+        entries.setdefault("stats", {})["web_basis"] = tag_web_facts(entries, trace_for_tags)
         # A claim that someone won, lost or was fired needs a passage
         # that says so, not just one about the same race or dispute.
         outcomes_dropped = check_outcomes(entries, source_embeddings)

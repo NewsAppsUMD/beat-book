@@ -332,6 +332,25 @@ def _length_directive(target_words: int) -> str:
     )
 
 
+# An update keeps every word of the existing book, so its length budget is the
+# book's current length plus room for what the new stories earn.
+REVISE_GROWTH = 1.25
+
+
+def revise_target_words(current_words: int) -> int:
+    return max(500, int(current_words * REVISE_GROWTH))
+
+
+def _revise_length_directive(current_words: int, target_words: int) -> str:
+    return (
+        f"**Length.** The existing book is about {current_words:,} words. Keep all of "
+        f"it and add only what the new stories earn: a sentence or a few bullets for "
+        f"each new story that adds something, not a rewrite. The revised book should "
+        f"come to no more than {target_words:,} words. Keeping every existing sentence "
+        f"matters more than staying near this figure."
+    )
+
+
 def _final_max_tokens(target_words: int) -> int:
     """Scale the final-write token ceiling to the word target, with generous
     headroom so a moderate overrun doesn't truncate the document mid-turn."""
@@ -339,9 +358,13 @@ def _final_max_tokens(target_words: int) -> int:
 
 
 def _build_doc_spec(style: str = "narrative",
-                    target_words: int = DEFAULT_TARGET_WORDS) -> str:
+                    target_words: int = DEFAULT_TARGET_WORDS,
+                    revise_from_words: int | None = None) -> str:
     style_text = STYLE_PRESETS.get(style, STYLE_PRESETS["narrative"])
-    length_text = _length_directive(target_words)
+    if revise_from_words is not None:
+        length_text = _revise_length_directive(revise_from_words, target_words)
+    else:
+        length_text = _length_directive(target_words)
     return f"{_DOC_STRUCTURE}\n\n{length_text}\n\n{style_text}\n\n{_NO_TOC}"
 
 
@@ -371,6 +394,74 @@ the progress block.
 
 Keep your conversational messages concise. Use tools frequently.\
 """
+
+_REVISE_RULES = """\
+**How to revise.**
+- Keep every sentence, bullet and table row of the existing book exactly as \
+written and where it is. Never delete, reword, shorten or reorder existing \
+text; the reporter has read it and relies on it.
+- Add what the new stories earn. Put a sentence or bullet in the section where \
+it belongs, or add a paragraph or a subsection under an existing heading. Work \
+new material into the existing sections rather than adding an "Update" section \
+at the end.
+- Add only what the new stories support. When a new story changes or \
+contradicts something the book says, keep the existing sentence and add the new \
+development next to it, saying what changed and when.
+- A section the new stories add nothing to stays exactly as it is.
+- Keep the title and the heading structure of the existing book."""
+
+_REVISE_EXPLORE_TEMPLATE = """\
+You are an expert journalism mentor and beat-book author. A reporter already has a \
+beat book, which is in the first message. Since then they have added new news \
+stories. The new stories have been grouped into topics automatically, and they are \
+the only stories you can read here.
+
+Your workflow:
+1. **Scan** — Call `view_topics` to see the topics the new stories fall in. Then \
+call `read_stories_in_topic` for each topic — it returns every new story with a \
+2000-character excerpt.
+2. **Deep read** — Call `read_story` on the new stories to get their full text. \
+The `[Research progress]` block in every tool result shows per-topic read counts — \
+keep calling `read_story` until every topic shows "OK".
+3. **Generate** — Call `generate_beat_book` once every topic shows "OK". Its \
+`markdown_content` is the COMPLETE revised book: the existing book with what the \
+new stories add worked in.
+
+""" + _REVISE_RULES + """
+
+{doc_spec}
+
+Keep your conversational messages concise. Use tools frequently.\
+"""
+
+_REVISE_WRITE_TEMPLATE = """\
+You are an expert journalism mentor and beat-book author. A reporter has an existing \
+beat book, and you have finished reading the new stories they added; your notes are \
+in the conversation above. Your only job now is to write the complete revised beat \
+book.
+
+Reply with ONLY the finished Markdown document — no preamble, no acknowledgement, \
+no tool calls. Start directly with the title (`# ...`).
+
+""" + _REVISE_RULES + """
+
+{doc_spec}\
+"""
+
+
+def _restore_prompt(missing: list[str], limit: int = 40) -> str:
+    """The follow-up that asks the model to put back existing sentences its
+    revision dropped or reworded."""
+    shown = "\n".join(f"- {m}" for m in missing[:limit])
+    more = f"\n- … and {len(missing) - limit} more" if len(missing) > limit else ""
+    return (
+        "Your revision is missing these sentences from the existing book, or changed "
+        "them. Existing text must stay exactly as written.\n\n"
+        f"{shown}{more}\n\n"
+        "Reply with the complete revised book again, with every one of them restored "
+        "word for word in its original place. Reply with ONLY the Markdown document."
+    )
+
 
 # The final-write prompt avoids the "call generate_beat_book" instruction
 # that conflicts with tool_choice="none".
@@ -714,6 +805,8 @@ async def run_agent(
     style: str = "narrative",
     target_words: int = DEFAULT_TARGET_WORDS,
     trace: dict | None = None,
+    existing_book: str | None = None,
+    check_preserved: Callable[[str], list[str]] | None = None,
 ) -> None:
     """
     Run the agent loop.
@@ -732,14 +825,27 @@ async def run_agent(
                models, prompts, every model call's token usage, every tool
                call, and the stories actually read. jobs.py writes it into the
                book's manifest so the reporter can see how the book was made.
+        existing_book: Markdown of a book to update. The agent then reads only
+               the stories in ``pipeline_result`` (the new ones) and writes the
+               whole book again with what they add, keeping every existing
+               sentence. ``target_words`` is ignored; the length budget is the
+               book's current length plus room to grow.
+        check_preserved: with ``existing_book``, called with the finished
+               revision; returns the existing sentences it lost or changed. If
+               any, the model gets one chance to restore them.
     """
     if trace is None:
         trace = {}
-    target_words = _clamp_target_words(target_words)
+    revising = existing_book is not None
+    current_words = len(existing_book.split()) if revising else 0
+    if revising:
+        target_words = revise_target_words(current_words)
+    else:
+        target_words = _clamp_target_words(target_words)
     final_max_tokens = _final_max_tokens(target_words)
-    doc_spec = _build_doc_spec(style, target_words)
-    system_prompt = _EXPLORE_TEMPLATE.format(doc_spec=doc_spec)
-    write_system_prompt = _WRITE_TEMPLATE.format(doc_spec=doc_spec)
+    doc_spec = _build_doc_spec(style, target_words, revise_from_words=current_words if revising else None)
+    system_prompt = (_REVISE_EXPLORE_TEMPLATE if revising else _EXPLORE_TEMPLATE).format(doc_spec=doc_spec)
+    write_system_prompt = (_REVISE_WRITE_TEMPLATE if revising else _WRITE_TEMPLATE).format(doc_spec=doc_spec)
 
     trace.update({
         "explore_model": provider.explore_model,
@@ -753,6 +859,7 @@ async def run_agent(
         "stories_read": [],
         "topics_listed": [],
         "final_write": {},
+        **({"revising": True, "existing_book_words": current_words} if revising else {}),
     })
 
     async def _api_call_with_heartbeat(**kwargs) -> ChatResponse:
@@ -865,17 +972,23 @@ async def run_agent(
     trace["read_targets"] = read_targets(pipeline_result.topics)
     n_topics  = len(pipeline_result.topics)
 
-    messages: list[dict] = [
-        {
-            "role": "user",
-            "content": (
-                f"I've uploaded {n_stories} news stories. The system has automatically "
-                f"discovered {n_topics} topics across them. Please build a comprehensive "
-                "beat book from these stories. Start by exploring the topics, read all "
-                "of them, then generate the beat book."
-            ),
-        },
-    ]
+    if revising:
+        opening = (
+            f"This beat book already exists. I've since added {n_stories} new news "
+            f"stories, which the system has filed under {n_topics} "
+            f"topic{'s' if n_topics != 1 else ''}. Please read the new stories and "
+            "produce the revised book, keeping all existing text. Start by exploring "
+            "the topics, read all of the new stories, then generate the revised beat "
+            f"book.\n\n<existing_book>\n{existing_book}\n</existing_book>"
+        )
+    else:
+        opening = (
+            f"I've uploaded {n_stories} news stories. The system has automatically "
+            f"discovered {n_topics} topics across them. Please build a comprehensive "
+            "beat book from these stories. Start by exploring the topics, read all "
+            "of them, then generate the beat book."
+        )
+    messages: list[dict] = [{"role": "user", "content": opening}]
 
     last_message_text = ""
     beat_book_done = False
@@ -957,11 +1070,14 @@ async def run_agent(
         # interactive path — it must never queue behind background ingest
         # normalization or cluster labeling (see AnthropicChatProvider.create).
         if force_generate:
+            write_lead = ("Now write the full revised beat book in Markdown, with every "
+                          "existing sentence kept exactly as written. " if revising
+                          else "Now write the full beat book in Markdown. ")
             write_messages = list(messages) + [
                 {
                     "role": "user",
                     "content": (
-                        "Now write the full beat book in Markdown. "
+                        write_lead +
                         "The exploration phase is over and tools are "
                         "disabled — the earlier instruction to call "
                         "tools no longer applies. Reply with ONLY "
@@ -971,6 +1087,7 @@ async def run_agent(
                     ),
                 },
             ]
+            first_write_messages = write_messages
             request_kwargs = dict(
                 model=provider.agent_model,
                 max_tokens=final_max_tokens,
@@ -1023,6 +1140,34 @@ async def run_agent(
                     f"{MAX_FINAL_CONTINUATIONS} continuation attempts. The "
                     "beat book may be incomplete."
                 )
+
+            # An update must keep every sentence of the book it revises. If
+            # the revision lost some, the model gets one chance to restore
+            # them; jobs.py checks the result again and refuses a book that
+            # is still missing any.
+            if revising and check_preserved is not None and text_combined \
+                    and response.stop_reason != "max_tokens":
+                missing = check_preserved(text_combined)
+                trace["preservation"] = {"missing_first_try": len(missing)}
+                if missing:
+                    await on_message(
+                        f"The revision dropped or changed {len(missing)} sentence"
+                        f"{'s' if len(missing) != 1 else ''} from the existing book. "
+                        "Asking the model to restore them…"
+                    )
+                    retry_kwargs = dict(request_kwargs, messages=first_write_messages + [
+                        {"role": "assistant", "content": [{"type": "text", "text": text_combined}]},
+                        {"role": "user", "content": _restore_prompt(missing)},
+                    ])
+                    retry = await _call_with_retries(retry_kwargs)
+                    if retry is None:
+                        return
+                    retried = retry.text.strip()
+                    if retried and retry.stop_reason != "max_tokens":
+                        still = check_preserved(retried)
+                        trace["preservation"]["missing_after_retry"] = len(still)
+                        if len(still) <= len(missing):
+                            text_combined = retried
 
             trace["final_write"] = {
                 "continuation_rounds": continuation_round,

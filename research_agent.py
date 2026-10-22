@@ -385,6 +385,17 @@ Cook County datasets return JSON you can quote from.
 
 
 
+REFRESH_NOTE = """
+
+# This is a refresh
+
+The beat book already has facts from the web, added in earlier research runs, and it \
+may since have been updated with newer stories. Don't add those facts again. Look \
+instead for what has happened since the book was written: outcomes it leaves open \
+(votes, rulings, elections, hearings, decisions), newer figures and dates, and \
+developments in the stories it covers. Prefer sources published after the book's \
+most recent dated material."""
+
 SYSTEM_PROMPT_TEMPLATE = """\
 You are a research assistant for a reporter. A prior agent wrote a Markdown \
 beat book, a reporting guide for a beat, from the reporter's own past \
@@ -759,11 +770,17 @@ def _quote_from_sentences(numbers: Any, sentences: List[str]) -> Tuple[str, str]
 class FactDesk:
     """Checks submissions against fetched pages and keeps the accepted ones."""
 
-    def __init__(self, draft: str, fetcher: PageFetcher, trace: Dict[str, Any]):
+    def __init__(self, draft: str, fetcher: PageFetcher, trace: Dict[str, Any],
+                 prior: Optional[List[Dict[str, Any]]] = None):
         self.draft = draft
         self.fetcher = fetcher
         self.trace = trace
         self.accepted: List[Dict[str, Any]] = []
+        # Facts an earlier run already put in this book. They are only
+        # checked against for repeats; they are never inserted again. New ids
+        # continue after theirs, so every fact in a book has its own number.
+        self.prior: List[Dict[str, Any]] = list(prior or [])
+        self.first_id = max((int(f.get("id") or 0) for f in self.prior), default=0) + 1
 
     def submit(self, inp: Dict[str, Any]) -> str:
         from page_fetcher import normalize_url
@@ -802,13 +819,18 @@ class FactDesk:
         key = (normalize_for_quote(fact), url)
         if any((normalize_for_quote(f["fact"]), f["url"]) == key for f in self.accepted):
             return reject("that fact was already accepted.")
+        if any((normalize_for_quote(f.get("fact", "")), f.get("url")) == key for f in self.prior):
+            return reject("the book already has that fact.")
         # The same fact reworded, from the same page, placed somewhere else.
         words = set(key_words(fact))
-        for f in self.accepted:
+        for f in self.prior + self.accepted:
             if f["url"] != url or not words:
                 continue
             other = set(key_words(f["fact"]))
             if other and len(words & other) / min(len(words), len(other)) >= DUPLICATE_OVERLAP:
+                if f in self.prior:
+                    return reject("it repeats a fact the book already has from the same page. Submit "
+                                  "only what that fact doesn't already say, or move on.")
                 return reject(f"it repeats fact #{f['id']} from the same page. Submit only what that "
                               "fact doesn't already say, or move on.")
         attribution, name = attribution_for(str(inp.get("source_name") or ""),
@@ -816,7 +838,7 @@ class FactDesk:
                                             page.get("final_url") or url, page.get("title", ""))
         parts, _ = locate_quote(quote, page["text"])
         record = {
-            "id": len(self.accepted) + 1,
+            "id": self.first_id + len(self.accepted),
             "fact": fact, "quote": quote, "quote_parts": parts or [quote], "url": url,
             "sentences": pointed if pointed is not None else None,
             "final_url": page.get("final_url") or url, "title": page.get("title", ""),
@@ -848,6 +870,8 @@ async def run_research_agent(
     on_text: Optional[TextCallback] = None,
     initial_content: Optional[str] = None,
     trace: Optional[Dict[str, Any]] = None,
+    prior_facts: Optional[List[Dict[str, Any]]] = None,
+    refresh: bool = False,
 ) -> str:
     """Research the draft in `sandbox_dir/markdown_filename` and return the
     beat book with verified facts inserted. The revised book is also written
@@ -855,13 +879,19 @@ async def run_research_agent(
 
     If `trace` is given it is filled with a record of the run: model calls
     and token usage, searches and results, pages read, facts accepted (with
-    their quotes) and rejected (with reasons), and the summary."""
+    their quotes) and rejected (with reasons), and the summary.
+
+    To update a book that earlier runs already researched, pass those runs'
+    accepted facts as `prior_facts`: a new fact that repeats one is rejected,
+    and none is inserted a second time. `refresh=True` tells the agent to look
+    for what has happened since the book was written."""
     if trace is None:
         trace = {}
     trace.update({
         "model": MODEL, "design": "quoted_facts", "turns": 0, "model_calls": [],
         "web_searches": [], "web_results": [], "web_fetches": [], "pages_read": [],
         "fetch_errors": [], "facts_accepted": [], "facts_rejected": [],
+        "prior_facts": list(prior_facts or []), "refresh": bool(refresh),
         "finalized": False, "summary": "", "stop": "",
         # Every action in the order it happened: {t, turn, kind, i}, where i
         # indexes the list that holds its details (web_searches, pages_read,
@@ -884,6 +914,8 @@ async def run_research_agent(
     trace.update({"provider": backend.provider, "model": backend.model, "search": choice["search"]})
     system_prompt = SYSTEM_PROMPT_TEMPLATE.format(
         suggested_sources=SUGGESTED_SOURCES, max_turns=MAX_TURNS)
+    if refresh:
+        system_prompt += REFRESH_NOTE
     if choice["search"] is None:
         system_prompt += (
             "\n\n# No web search in this run\n\nWeb search isn't available, so work from "
@@ -899,7 +931,7 @@ async def run_research_agent(
                           allow_hosts_from=[SUGGESTED_SOURCES],
                           max_shown_chars=OLLAMA_MAX_SHOWN_CHARS if backend.provider == "ollama" else MAX_SHOWN_CHARS,
                           number_sentences=backend.provider == "ollama")
-    desk = FactDesk(draft, fetcher, trace)
+    desk = FactDesk(draft, fetcher, trace, prior=prior_facts)
     messages: List[Dict[str, Any]] = [{"role": "user", "content": _first_message(draft)}]
     finalized = False
     last_notice_at: Optional[int] = None

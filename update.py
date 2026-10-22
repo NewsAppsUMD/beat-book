@@ -17,12 +17,14 @@ the writing agent only the new stories.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field, replace
-from typing import Dict, List, Optional, Sequence
+from typing import Callable, Dict, List, Optional, Sequence
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import numpy as np
 
+from citation_matcher import _claim_key, _segment_markdown, claims_in_markdown
 from ingest import dedup_key_for
 from pipeline import PipelineResult, _load_or_embed, _story_to_text
 
@@ -174,3 +176,75 @@ def assign_topics(
         allowed_indices=frozenset(new_set),
     )
     return Assignment(merged=merged, scoped=scoped, assigned=assigned, similarity=similarity)
+
+
+# ── Keeping the existing book ────────────────────────────────────────────────
+# An update may add to a book but not take anything away. A "claim" here is
+# what citation_matcher counts as one: a sentence of six words or more, a
+# list item or a table row. Shorter sentences are not checked. Headings are
+# checked as well, so no section disappears.
+
+_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+
+
+def _heading_key(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+
+
+def _headings(markdown: str) -> List[str]:
+    """Heading lines of a Markdown document, outside code blocks."""
+    out, in_code = [], False
+    for line in (markdown or "").split("\n"):
+        if line.strip().startswith("```"):
+            in_code = not in_code
+        elif not in_code and _HEADING_RE.match(line):
+            out.append(line.strip())
+    return out
+
+
+def preservation_checker(current: str) -> Callable[[str], List[str]]:
+    """A function that takes a revised book and returns the claims and headings
+    of ``current`` it lacks, as written in ``current``. An empty list means
+    nothing was lost. Attribution added to a sentence does not count as a
+    change; rewording does."""
+    claims: List[tuple] = []
+    seen = set()
+    for entry in _segment_markdown(current or ""):
+        if not entry.get("needs_embedding"):
+            continue
+        key = _claim_key(entry["content"])
+        if key and key not in seen:
+            seen.add(key)
+            claims.append((key, entry["content"].strip()))
+    headings = [(_heading_key(_HEADING_RE.match(h).group(2)), h) for h in _headings(current)]
+
+    def missing(revised: str) -> List[str]:
+        have = claims_in_markdown(revised or "")
+        have_headings = {_heading_key(_HEADING_RE.match(h).group(2)) for h in _headings(revised)}
+        return ([text for key, text in claims if key not in have]
+                + [h for key, h in headings if key not in have_headings])
+
+    return missing
+
+
+def restore_title(current: str, revised: str) -> tuple:
+    """``revised`` with the title of ``current`` (its first ``# `` line). The
+    book keeps its title however the model words the revision. Returns the
+    text and whether it was changed."""
+    def first_h1(md: str):
+        for i, line in enumerate(md.split("\n")):
+            if re.match(r"^#\s+\S", line):
+                return i, line.strip()
+        return None
+
+    title = first_h1(current)
+    if title is None:
+        return revised, False
+    found = first_h1(revised)
+    lines = revised.split("\n")
+    if found is None:
+        return title[1] + "\n\n" + revised.lstrip("\n"), True
+    if found[1] == title[1]:
+        return revised, False
+    lines[found[0]] = title[1]
+    return "\n".join(lines), True
