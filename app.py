@@ -107,7 +107,7 @@ from embed_client import (
 from chat_provider import ChatProvider, get_chat_provider
 from egress import egress_summary
 import store
-from jobs import BookJob, generation_worker
+from jobs import UPDATE_KINDS, BookJob, generation_worker
 
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -814,6 +814,11 @@ class CreateBookRequest(BaseModel):
     web_research: bool = True       # add checked facts from the web (Claude)
 
 
+class UpdateBookRequest(BaseModel):
+    kind: str                                        # "stories" | "research" (see jobs.UPDATE_KINDS)
+    stories: List[StoryIn] = Field(default_factory=list)   # for kind "stories": the stories to add
+
+
 class PatchBookRequest(BaseModel):
     title: Optional[str] = None
     opened: Optional[bool] = None
@@ -971,6 +976,44 @@ async def create_book_endpoint(body: CreateBookRequest):
         await job_queue.put(rec["id"])
 
     return JSONResponse({"book_id": rec["id"], "stem": rec["stem"], "status": "queued"})
+
+
+@app.post("/books/{book_id}/updates")
+async def update_book_endpoint(book_id: str, body: UpdateBookRequest):
+    """Enqueue an update to a finished book: add stories to it, or rerun web
+    research on it. Returns at once; progress streams over WS /ws/books/{id}.
+    The book stays readable, and unchanged, until the update has succeeded."""
+    rec = store.get_book(book_id)
+    if not rec:
+        return JSONResponse({"error": "Beat book not found."}, status_code=404)
+    if body.kind not in UPDATE_KINDS:
+        return JSONResponse({"error": f"Unknown update '{body.kind}'. Use one of: {', '.join(UPDATE_KINDS)}."},
+                            status_code=400)
+    if rec.get("status") != "ready":
+        return JSONResponse({"error": f"This beat book is {rec.get('status')}; wait for that to finish."},
+                            status_code=409)
+    old = book_jobs.get(book_id)
+    if old is not None and not old.done.is_set():
+        return JSONResponse({"error": "This beat book is still being worked on."}, status_code=409)
+    stories = [
+        {k: v for k, v in s.model_dump().items() if v or k in ("title", "content")}
+        for s in body.stories
+    ]
+    if body.kind == "stories" and not stories:
+        return JSONResponse({"error": "No stories provided."}, status_code=400)
+    stem = rec.get("stem", "")
+    if not (OUTPUT_DIR / f"{stem}_sources.json").is_file() or not (OUTPUT_DIR / f"{stem}.md").is_file():
+        return JSONResponse(
+            {"error": "This beat book's stories weren't saved, so it can't be updated. Build it again to update it."},
+            status_code=409)
+
+    store.update_book(book_id, status="updating", update_error="")
+    job = BookJob(book_id=book_id, kind=body.kind, new_stories=stories if body.kind == "stories" else None,
+                  style=rec.get("style") or "narrative", status="updating")
+    book_jobs[book_id] = job
+    if job_queue is not None:
+        await job_queue.put(book_id)
+    return JSONResponse({"book_id": book_id, "kind": body.kind, "status": "updating"})
 
 
 @app.patch("/books/{book_id}")

@@ -124,7 +124,7 @@ def test_an_interrupted_update_leaves_the_book_ready(tmp_path, monkeypatch):
     store.update_book(book["id"], status="updating")
     assert store.reconcile_on_startup() == 1
     rec = store.get_book(book["id"])
-    assert rec["status"] == "ready" and "unchanged" in rec["error"]
+    assert rec["status"] == "ready" and "unchanged" in rec["update_error"] and rec["error"] == ""
 
 
 def test_store_and_app_agree_on_a_books_files():
@@ -489,3 +489,313 @@ def test_web_claims_from_an_earlier_run_keep_their_quote_through_an_update():
     assert web[0]["web_support"]["quote"] == tr.GOOD_QUOTE and web[0]["web_fact_id"] == 1
     assert entries["stats"]["web_basis"] == {"quoted": 1, "unverified": 0}
     assert entries["stats"]["research_added"] == 1
+
+
+# ── run_update, end to end ───────────────────────────────────────────────────
+
+NEW_STORIES = [
+    {"title": "Lake funding cut", "content": "The parks department cut lake maintenance funding by a third in June. " * 6,
+     "link": "https://news.example.com/lake"},
+    {"title": "Ranger hiring", "content": "The department hired both new park rangers in August after a long search. " * 6},
+]
+
+
+def _scripted_agent(monkeypatch, jobs, revise):
+    """Replace the writing agent: record what it was given, return revise(existing_book)."""
+    calls = []
+
+    async def fake(pipeline_result, provider, on_message, on_beat_book, *a, trace=None,
+                   existing_book=None, check_preserved=None, **kw):
+        calls.append({"existing": existing_book, "topics": dict(pipeline_result.topics),
+                      "allowed": pipeline_result.allowed_indices, "n_stories": len(pipeline_result.stories),
+                      "check": check_preserved})
+        trace.update({"stories_read": [], "tool_calls": [], "model_calls": []})
+        await on_beat_book("x.md", revise(existing_book))
+
+    monkeypatch.setattr(jobs, "run_agent", fake)
+    return calls
+
+
+def _update(jobs, book, kind, stories=None, key="", events=None):
+    events = events if events is not None else []
+
+    async def emit(ev):
+        events.append(ev)
+
+    asyncio.run(jobs.run_update(book["id"], kind, stories, emit, key, lambda model: HashEmbed(),
+                                chat_provider=LocalWriter()))
+    return events
+
+
+def _read(tmp_path, book, suffix):
+    return (tmp_path / f"{book['stem']}{suffix}").read_text()
+
+
+def test_adding_stories_revises_the_book_and_saves_the_old_one(tmp_path, monkeypatch):
+    jobs, store, book = _built_book(tmp_path, monkeypatch)
+    calls = _scripted_agent(monkeypatch, jobs, lambda md: md + "- Ask who cut the lake maintenance funding in June.\n")
+    events = _update(jobs, book, "stories", NEW_STORIES)
+
+    rec = store.get_book(book["id"])
+    assert rec["status"] == "ready" and rec["version"] == 2 and rec["update_error"] == ""
+    assert rec["num_stories"] == 6
+    assert [(v["n"], v["kind"]) for v in rec["versions"]] == [(1, "initial")]
+    assert rec["last_update"]["kind"] == "stories" and rec["last_update"]["stories_added"] == 2
+
+    # The agent saw the old book, only the new stories in scope, and the full story list.
+    assert calls[0]["existing"] == DRAFT
+    assert calls[0]["allowed"] == frozenset({4, 5}) and calls[0]["n_stories"] == 6
+    assert set(i for ix in calls[0]["topics"].values() for i in ix) == {4, 5}
+
+    # The live files are the new version; version 1 still holds the old book.
+    assert "lake maintenance funding" in _read(tmp_path, book, ".md")
+    assert (store.version_dir(book["stem"], 1) / f"{book['stem']}.md").read_text() == DRAFT
+    sources = json.loads(_read(tmp_path, book, "_sources.json"))
+    assert [s["article_id"] for s in sources] == [f"story-{i}" for i in range(6)]
+    assert [s["title"] for s in sources[:4]] == [f"Story {i}" for i in range(4)]   # old ids unchanged
+    entries = json.loads(_read(tmp_path, book, ".json"))
+    assert any("lake maintenance" in e["content"] for e in entries["entries"])
+
+    manifest = json.loads(_read(tmp_path, book, ".manifest.json"))
+    up = manifest["update"]
+    assert (up["kind"], up["from_version"], up["to_version"]) == ("stories", 1, 2)
+    assert [s["index"] for s in up["stories_added"]] == [4, 5]
+    assert up["preservation"]["missing"] == [] and up["changes"]["lines_added"] >= 1
+    assert manifest["corpus"]["num_stories"] == 6
+    types = [e["type"] for e in events]
+    assert types[0] == "status" and events[0]["status"] == "updating"
+    assert {"update_started", "update_done", "beat_book"} <= set(types) and events[-1] == {"type": "status", "status": "ready"}
+    assert next(e for e in events if e["type"] == "update_done")["stories_added"] == 2
+
+
+def test_a_second_update_saves_the_first_as_a_version(tmp_path, monkeypatch):
+    jobs, store, book = _built_book(tmp_path, monkeypatch)
+    _scripted_agent(monkeypatch, jobs, lambda md: md + "- First addition about the lake funding cut.\n")
+    _update(jobs, book, "stories", NEW_STORIES[:1])
+    _scripted_agent(monkeypatch, jobs, lambda md: md + "- Second addition about the ranger hiring in August.\n")
+    _update(jobs, book, "stories", NEW_STORIES[1:])
+    rec = store.get_book(book["id"])
+    assert rec["version"] == 3 and rec["num_stories"] == 6
+    assert [(v["n"], v["kind"]) for v in rec["versions"]] == [(1, "initial"), (2, "stories")]
+    v2 = (store.version_dir(book["stem"], 2) / f"{book['stem']}.md").read_text()
+    assert "First addition" in v2 and "Second addition" not in v2
+    assert "Second addition" in _read(tmp_path, book, ".md")
+
+
+def test_a_revision_that_loses_a_sentence_leaves_the_book_untouched(tmp_path, monkeypatch):
+    jobs, store, book = _built_book(tmp_path, monkeypatch)
+    before = {s: _read(tmp_path, book, s) for s in (".md", ".json", "_sources.json", ".manifest.json")}
+    _scripted_agent(monkeypatch, jobs, lambda md: md.replace(
+        "The city council voted to approve the parks department budget in March.", "Gone.") + "- Something new here about lakes.\n")
+    events = _update(jobs, book, "stories", NEW_STORIES)
+
+    rec = store.get_book(book["id"])
+    assert rec["status"] == "ready" and "dropped or changed 1" in rec["update_error"]
+    assert rec.get("version") is None and rec.get("versions") is None and rec["num_stories"] == 4
+    assert {s: _read(tmp_path, book, s) for s in before} == before
+    assert not store.version_dir(book["stem"], 1).exists()
+    failed = json.loads((tmp_path / "sandboxes" / book["id"] / "update_failed.json").read_text())
+    assert failed["missing"] == ["The city council voted to approve the parks department budget in March."]
+    assert events[-2]["type"] == "error" and events[-1] == {"type": "status", "status": "ready"}
+
+
+def test_a_changed_title_is_put_back(tmp_path, monkeypatch):
+    jobs, store, book = _built_book(tmp_path, monkeypatch)
+    _scripted_agent(monkeypatch, jobs, lambda md: md.replace("# Parks Beat Book", "# New Title") + "- Added lake bullet here today.\n")
+    _update(jobs, book, "stories", NEW_STORIES)
+    assert _read(tmp_path, book, ".md").startswith("# Parks Beat Book")
+    assert json.loads(_read(tmp_path, book, ".manifest.json"))["update"]["title_restored"] is True
+
+
+def test_stories_the_book_already_has_change_nothing(tmp_path, monkeypatch):
+    jobs, store, book = _built_book(tmp_path, monkeypatch)
+    calls = _scripted_agent(monkeypatch, jobs, lambda md: md)
+    same = [{"title": "Story 0", "content": "text about topic 0 council"}]
+    events = _update(jobs, book, "stories", same)
+    assert calls == []                                              # the agent never ran
+    rec = store.get_book(book["id"])
+    assert rec["status"] == "ready" and rec.get("version") is None
+    unchanged = next(e for e in events if e["type"] == "update_unchanged")
+    assert "already in the book" in unchanged["text"] and len(unchanged["duplicates"]) == 1
+
+
+def test_a_book_whose_stories_are_gone_cannot_be_updated(tmp_path, monkeypatch):
+    jobs, store, book = _built_book(tmp_path, monkeypatch)
+    (tmp_path / f"{book['stem']}_sources.json").unlink()
+    events = _update(jobs, book, "stories", NEW_STORIES)
+    rec = store.get_book(book["id"])
+    assert rec["status"] == "ready" and "can't be updated" in rec["update_error"]
+    assert events[-2]["type"] == "error"
+
+
+def test_an_update_needs_the_key_only_for_what_uses_it(tmp_path, monkeypatch):
+    jobs, store, book = _built_book(tmp_path, monkeypatch)
+    # Research runs on Claude by default, so refreshing it needs the key.
+    monkeypatch.delenv("RESEARCH_PROVIDER", raising=False)
+    events = _update(jobs, book, "research", key="")
+    assert "ANTHROPIC_API_KEY" in store.get_book(book["id"])["update_error"]
+    assert events[-1] == {"type": "status", "status": "ready"}
+
+
+def test_refreshing_research_adds_facts_without_repeating_earlier_ones(tmp_path, monkeypatch):
+    jobs, store, book = _built_book(tmp_path, monkeypatch)
+    fact = {"id": 1, "fact": "Parks director Jane Doe retired in September.", "quote": "Doe retired in September.",
+            "quote_parts": ["Doe retired in September."], "url": "https://news.example.com/doe",
+            "final_url": "https://news.example.com/doe", "title": "Doe retires", "source_name": "Example News",
+            "text": "Parks director Jane Doe retired in September (Example News, Sep 2026).",
+            "section": "Key Sources & Players", "after_line": "**Jane Doe** — parks director since 2020."}
+    seen = {}
+
+    async def fake_research(*, sandbox_dir, markdown_filename, trace, prior_facts=None, refresh=False, **kw):
+        seen.update(prior_facts=prior_facts, refresh=refresh)
+        md = (sandbox_dir / markdown_filename).read_text()
+        fresh = [] if prior_facts else [fact]                       # the real FactDesk rejects a repeat
+        trace.update({"facts_accepted": fresh, "facts_rejected": [], "prior_facts": list(prior_facts or [])})
+        return tr.rf.insert_facts(md, fresh) if fresh else md
+
+    monkeypatch.setattr(jobs, "run_research_agent", fake_research)
+    _update(jobs, book, "research", key="k")
+    rec = store.get_book(book["id"])
+    assert rec["status"] == "ready" and rec["version"] == 2 and rec["last_update"]["facts_added"] == 1
+    assert seen == {"prior_facts": None, "refresh": True}           # nothing earlier: the book was built without research
+    assert "retired in September" in _read(tmp_path, book, ".md")
+    manifest = json.loads(_read(tmp_path, book, ".manifest.json"))
+    assert manifest["agent"] == {"skipped": True} and manifest["update"]["facts_added"] == 1
+    entries = json.loads(_read(tmp_path, book, ".json"))
+    web = [e for e in entries["entries"] if e.get("provenance") == "web"]
+    assert web and web[0]["web_basis"] == "quoted"
+
+    # A second refresh is told about the first one's fact and reads it back from the manifest.
+    seen.clear()
+    _update(jobs, store.get_book(book["id"]), "research", key="k")
+    assert [f["id"] for f in seen["prior_facts"]] == [1]
+    assert store.get_book(book["id"])["version"] == 2               # nothing new found: no new version
+    manifest = json.loads(_read(tmp_path, book, ".manifest.json"))
+    assert [f["id"] for f in manifest["research"]["facts_accepted"]] == [1]
+
+
+def test_a_refresh_that_finds_nothing_leaves_the_book_alone(tmp_path, monkeypatch):
+    jobs, store, book = _built_book(tmp_path, monkeypatch)
+
+    async def finds_nothing(*, sandbox_dir, markdown_filename, trace, **kw):
+        trace.update({"facts_accepted": [], "facts_rejected": []})
+        return (sandbox_dir / markdown_filename).read_text()
+
+    monkeypatch.setattr(jobs, "run_research_agent", finds_nothing)
+    events = _update(jobs, book, "research", key="k")
+    rec = store.get_book(book["id"])
+    assert rec["status"] == "ready" and rec.get("version") is None
+    assert any(e["type"] == "update_unchanged" and "nothing new" in e["text"] for e in events)
+
+
+# ── POST /books/{id}/updates ─────────────────────────────────────────────────
+
+def _client(tmp_path, monkeypatch):
+    import app as app_module
+    from fastapi.testclient import TestClient
+    jobs, store, book = _built_book(tmp_path, monkeypatch)
+    monkeypatch.setattr(app_module, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(app_module, "job_queue", None)
+    monkeypatch.setattr(app_module, "book_jobs", {})
+    return TestClient(app_module.app), app_module, store, book
+
+
+def test_endpoint_queues_a_story_update(tmp_path, monkeypatch):
+    client, app_module, store, book = _client(tmp_path, monkeypatch)
+    resp = client.post(f"/books/{book['id']}/updates", json={"kind": "stories", "stories": NEW_STORIES})
+    assert resp.status_code == 200 and resp.json()["status"] == "updating"
+    job = app_module.book_jobs[book["id"]]
+    assert job.kind == "stories" and [s["title"] for s in job.new_stories] == ["Lake funding cut", "Ranger hiring"]
+    assert job.new_stories[0]["link"] == "https://news.example.com/lake"
+    assert "date" not in job.new_stories[0]                          # empty fields are dropped, as in /process
+    assert store.get_book(book["id"])["status"] == "updating"
+    # A second request while it is queued or running is refused.
+    again = client.post(f"/books/{book['id']}/updates", json={"kind": "research"})
+    assert again.status_code == 409
+
+
+def test_endpoint_queues_a_research_refresh_with_no_stories(tmp_path, monkeypatch):
+    client, app_module, store, book = _client(tmp_path, monkeypatch)
+    resp = client.post(f"/books/{book['id']}/updates", json={"kind": "research"})
+    assert resp.status_code == 200
+    job = app_module.book_jobs[book["id"]]
+    assert job.kind == "research" and job.new_stories is None
+
+
+def test_endpoint_refuses_what_cannot_be_updated(tmp_path, monkeypatch):
+    client, app_module, store, book = _client(tmp_path, monkeypatch)
+    url = f"/books/{book['id']}/updates"
+    assert client.post("/books/nope/updates", json={"kind": "research"}).status_code == 404
+    assert client.post(url, json={"kind": "rewrite"}).status_code == 400
+    assert client.post(url, json={"kind": "stories", "stories": []}).status_code == 400
+    store.update_book(book["id"], status="generating")
+    assert client.post(url, json={"kind": "research"}).status_code == 409
+    store.update_book(book["id"], status="ready")
+    (tmp_path / f"{book['stem']}_sources.json").unlink()
+    resp = client.post(url, json={"kind": "research"})
+    assert resp.status_code == 409 and "can't be updated" in resp.json()["error"]
+    assert store.get_book(book["id"])["status"] == "ready"           # a refusal changes nothing
+    assert book["id"] not in app_module.book_jobs
+
+
+def test_versions_are_listed_and_served(tmp_path, monkeypatch):
+    jobs, store, book = _built_book(tmp_path, monkeypatch)
+    _scripted_agent(monkeypatch, jobs, lambda md: md + "- Ask who cut the lake funding in June.\n")
+    _update(jobs, book, "stories", NEW_STORIES)
+    import app as app_module
+    from fastapi.testclient import TestClient
+    monkeypatch.setattr(app_module, "OUTPUT_DIR", tmp_path)
+    client = TestClient(app_module.app)
+    listing = client.get(f"/books/{book['id']}/versions").json()
+    assert listing["current"] == 2 and [v["n"] for v in listing["versions"]] == [1]
+    old = client.get(f"/books/{book['id']}/versions/1/files/markdown")
+    assert old.status_code == 200 and old.text == DRAFT
+    assert client.get(f"/books/{book['id']}/files/markdown").text != DRAFT
+    assert client.get(f"/books/{book['id']}/versions/2/files/markdown").status_code == 404   # not saved: it is the live one
+    assert client.get(f"/books/{book['id']}/versions/1/files/library").status_code == 404
+
+
+# ── the worker ───────────────────────────────────────────────────────────────
+
+def _run_worker(monkeypatch, tmp_path, job):
+    import jobs
+    import store
+    monkeypatch.setattr(store, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(store, "LIBRARY_PATH", tmp_path / "library.json")
+
+    async def go():
+        queue, table = asyncio.Queue(), {job.book_id: job}
+        task = asyncio.create_task(jobs.generation_worker(queue, table))
+        await queue.put(job.book_id)
+        await asyncio.wait_for(queue.join(), timeout=5)
+        task.cancel()
+
+    asyncio.run(go())
+    return job
+
+
+def test_the_worker_hands_update_jobs_to_run_update(monkeypatch, tmp_path):
+    import jobs
+    calls = []
+
+    async def fake(book_id, kind, new_stories, emit, anthropic_key, make_embed_client, chat_provider=None):
+        calls.append((book_id, kind, new_stories))
+
+    monkeypatch.setattr(jobs, "run_update", fake)
+    job = jobs.BookJob(book_id="b1", kind="stories", new_stories=[{"title": "t", "content": "c"}])
+    _run_worker(monkeypatch, tmp_path, job)
+    assert calls == [("b1", "stories", [{"title": "t", "content": "c"}])]
+    assert job.done.is_set() and job.new_stories is None
+
+
+def test_an_update_that_blows_up_does_not_stop_the_worker(monkeypatch, tmp_path):
+    import jobs
+
+    async def boom(*a, **kw):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(jobs, "run_update", boom)
+    job = jobs.BookJob(book_id="b1", kind="research")
+    _run_worker(monkeypatch, tmp_path, job)
+    assert job.done.is_set()
+    assert job.final_event["type"] == "error" and "Internal error" in job.final_event["text"]

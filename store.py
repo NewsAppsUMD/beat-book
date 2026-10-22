@@ -214,7 +214,7 @@ def reconcile_on_startup() -> int:
                 n += 1
             elif r.get("status") == "updating":
                 r["status"] = "ready"
-                r["error"] = "update interrupted by server restart; the book is unchanged"
+                r["update_error"] = "The update was interrupted by a server restart; the book is unchanged."
                 r["updated_at"] = _now()
                 n += 1
         if n:
