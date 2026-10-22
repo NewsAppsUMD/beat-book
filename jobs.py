@@ -776,13 +776,14 @@ async def run_update(
         web_flag = old_manifest.get("web_research", True)      # books from before the toggle always researched
     do_research = True if kind == "research" else bool(web_flag)
 
-    # The same key rules as a build: Anthropic is needed only by the steps that use it.
-    writes_on_anthropic = adding and (
+    # The same key rules as a build: Anthropic is needed only by the steps that use it. The chat
+    # model writes the revision and also sorts unsourced claims when citing, so either kind needs it.
+    chat_on_anthropic = (
         type(chat_provider).__name__ == "AnthropicChatProvider" if chat_provider is not None
         else os.environ.get("CHAT_PROVIDER", "anthropic").strip().lower() != "ollama")
     research_on_anthropic = do_research and _research_mod.research_provider()["provider"] == "anthropic"
-    if not anthropic_key and (writes_on_anthropic or research_on_anthropic):
-        why = "web research" if research_on_anthropic and not writes_on_anthropic else "this update"
+    if not anthropic_key and (chat_on_anthropic or research_on_anthropic):
+        why = "web research" if research_on_anthropic and not chat_on_anthropic else "this update"
         return await fail(f"ANTHROPIC_API_KEY not configured ({why} needs it).")
 
     store.update_book(book_id, status="updating", update_error="")

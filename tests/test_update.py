@@ -801,3 +801,17 @@ def test_an_update_that_blows_up_does_not_stop_the_worker(monkeypatch, tmp_path)
     _run_worker(monkeypatch, tmp_path, job)
     assert job.done.is_set()
     assert job.final_event["type"] == "error" and "Internal error" in job.final_event["text"]
+
+
+def test_a_research_refresh_on_an_anthropic_chat_model_needs_the_key_even_with_local_research(tmp_path, monkeypatch):
+    # The chat model also sorts unsourced claims when the book is cited again.
+    jobs, store, book = _built_book(tmp_path, monkeypatch)
+    monkeypatch.setenv("RESEARCH_PROVIDER", "ollama")
+    monkeypatch.setenv("CHAT_PROVIDER", "anthropic")
+    events = []
+
+    async def emit(ev):
+        events.append(ev)
+
+    asyncio.run(jobs.run_update(book["id"], "research", None, emit, "", lambda m: HashEmbed()))
+    assert "ANTHROPIC_API_KEY" in store.get_book(book["id"])["update_error"]
