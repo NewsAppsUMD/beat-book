@@ -498,12 +498,17 @@ def _target_for_topic(topic_size: int) -> int:
 # 64K-token context holds alongside the topic scans.
 READ_BUDGET_MIN = 10
 READ_BUDGET_MAX = 20
+# An update reads every new story in full, up to this many: a new story the
+# agent only skimmed can't add anything to the book. It stays well under
+# MAX_TURNS so a model that reads one story a turn still gets to write.
+REVISE_READ_MAX = 25
 
 
-def read_targets(topics: Dict[str, List[int]]) -> Dict[str, int]:
+def read_targets(topics: Dict[str, List[int]], read_all: bool = False) -> Dict[str, int]:
     """Read target per topic. The per-topic starting counts are scaled to
     the book's budget, shared out by topic size, never above a topic's size
-    and never below one read per topic."""
+    and never below one read per topic. ``read_all`` (an update) asks for
+    every story, up to REVISE_READ_MAX."""
     sizes = {t: len(ix) for t, ix in topics.items() if ix}
     if not sizes:
         return {}
@@ -511,6 +516,8 @@ def read_targets(topics: Dict[str, List[int]]) -> Dict[str, int]:
     stories = len({i for ix in topics.values() for i in ix})
     floor = min(stories, max(READ_BUDGET_MIN, -(-stories // 4)))
     budget = min(READ_BUDGET_MAX, max(sum(base.values()), floor))
+    if read_all:
+        budget = min(REVISE_READ_MAX, sum(sizes.values()))
     budget = min(budget, sum(sizes.values()))
     if sum(base.values()) == budget:
         return base
@@ -628,6 +635,7 @@ def _progress_report(
     pipeline_result: PipelineResult,
     listed_topics: set,
     read_indices: set,
+    read_all: bool = False,
 ) -> tuple[str, bool]:
     """Format the agent's research progress, plus a boolean telling whether
     every listed topic has reached its read-count target. The boolean drives
@@ -641,7 +649,7 @@ def _progress_report(
 
     lines = ["[Research progress]"]
     all_met = True
-    targets = read_targets(pipeline_result.topics)
+    targets = read_targets(pipeline_result.topics, read_all)
     for topic in sorted(listed_topics):
         indices = pipeline_result.topics.get(topic, [])
         if not indices:
@@ -656,11 +664,13 @@ def _progress_report(
         lines.append(
             f"  - {topic}: {read}/{total} read (target {target}) — {marker}"
         )
+    basis = (f"every new story, up to {REVISE_READ_MAX}" if read_all else
+             f"about a quarter of the stories, at least {READ_BUDGET_MIN} and at most "
+             f"{READ_BUDGET_MAX}, shared across topics by size")
     lines.append(
         f"Total stories read (unique): {len(read_indices)}. "
-        f"Targets add up to {sum(targets.values())} full reads for the book: about "
-        f"a quarter of the stories, at least {READ_BUDGET_MIN} and at most "
-        f"{READ_BUDGET_MAX}, shared across topics by size. Only full reads with "
+        f"Targets add up to {sum(targets.values())} full reads for the book: "
+        f"{basis}. Only full reads with "
         "read_story count; scanning a topic with read_stories_in_topic shows "
         "excerpts and does not count."
     )
@@ -969,7 +979,7 @@ async def run_agent(
         n_stories = len(pipeline_result.stories)
     trace["selected_topics"] = list(pipeline_result.topics.keys())
     trace["stories_in_scope"] = n_stories
-    trace["read_targets"] = read_targets(pipeline_result.topics)
+    trace["read_targets"] = read_targets(pipeline_result.topics, revising)
     n_topics  = len(pipeline_result.topics)
 
     if revising:
@@ -1026,7 +1036,7 @@ async def run_agent(
         # Without forced tool_choice, Sonnet often narrates "I've reviewed
         # everything" and ends the turn instead of producing the book.
         _, threshold_met = _progress_report(
-            pipeline_result, listed_topics, read_indices,
+            pipeline_result, listed_topics, read_indices, revising,
         )
         force_generate = threshold_met and not beat_book_done
         if force_generate and on_exploration_done and not exploration_fired:
@@ -1221,7 +1231,7 @@ async def run_agent(
             # Agent stopped narrating without calling generate_beat_book.
             # Push it forward instead of silently dropping the session.
             _, threshold_met = _progress_report(
-                pipeline_result, listed_topics, read_indices,
+                pipeline_result, listed_topics, read_indices, revising,
             )
             messages.append({"role": "assistant", "content": response.content})
             if threshold_met:
@@ -1277,7 +1287,7 @@ async def run_agent(
 
             if tool_name == "generate_beat_book":
                 progress, threshold_met = _progress_report(
-                    pipeline_result, listed_topics, read_indices,
+                    pipeline_result, listed_topics, read_indices, revising,
                 )
                 if not threshold_met:
                     content_str = (
@@ -1320,14 +1330,14 @@ async def run_agent(
                     if isinstance(idx, int) and pipeline_result.get_story(idx) is not None:
                         read_indices.add(idx)
                 progress, _ = _progress_report(
-                    pipeline_result, listed_topics, read_indices,
+                    pipeline_result, listed_topics, read_indices, revising,
                 )
                 content_str = f"{content_str}\n\n{progress}"
 
                 if on_agent_progress:
                     total_topics = len(pipeline_result.topics) or 1
                     topic_pct = 0.0
-                    targets = read_targets(pipeline_result.topics)
+                    targets = read_targets(pipeline_result.topics, revising)
                     for topic, indices in pipeline_result.topics.items():
                         if not indices:
                             continue

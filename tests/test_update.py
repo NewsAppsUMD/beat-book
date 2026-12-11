@@ -815,3 +815,45 @@ def test_a_research_refresh_on_an_anthropic_chat_model_needs_the_key_even_with_l
 
     asyncio.run(jobs.run_update(book["id"], "research", None, emit, "", lambda m: HashEmbed()))
     assert "ANTHROPIC_API_KEY" in store.get_book(book["id"])["update_error"]
+
+
+# ── Failures that must not pass as something else ────────────────────────────
+
+def test_a_refresh_whose_research_fails_says_so(tmp_path, monkeypatch):
+    jobs, store, book = _built_book(tmp_path, monkeypatch)
+
+    async def breaks(**kw):
+        raise RuntimeError("search is down")
+
+    monkeypatch.setattr(jobs, "run_research_agent", breaks)
+    events = _update(jobs, book, "research", key="k")
+    rec = store.get_book(book["id"])
+    assert rec["status"] == "ready" and rec.get("version") is None
+    assert "Web research failed" in rec["update_error"] and "search is down" in rec["update_error"]
+    assert not any(e["type"] == "update_unchanged" for e in events)
+
+
+def test_an_update_that_cannot_save_lists_no_version(tmp_path, monkeypatch):
+    jobs, store, book = _built_book(tmp_path, monkeypatch)
+    before = _read(tmp_path, book, ".md")
+    _scripted_agent(monkeypatch, jobs, lambda existing: existing + "\n- The lake budget was cut by a third in June.\n")
+
+    def full_disk(files):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(jobs, "_write_files_together", full_disk)
+    _update(jobs, book, "stories", NEW_STORIES)
+    rec = store.get_book(book["id"])
+    assert rec["status"] == "ready" and rec.get("version") is None and not rec.get("versions")
+    assert "No space left" in rec["update_error"]
+    assert _read(tmp_path, book, ".md") == before
+    assert not store.version_dir(book["stem"], 1).exists()
+
+
+def test_an_update_reads_every_new_story():
+    from agent import REVISE_READ_MAX, read_targets
+    topics = {"a": list(range(12)), "b": list(range(12, 18))}
+    assert read_targets(topics, read_all=True) == {"a": 12, "b": 6}
+    assert sum(read_targets(topics).values()) < 18                 # a build reads a share
+    big = {"a": list(range(60))}
+    assert read_targets(big, read_all=True) == {"a": REVISE_READ_MAX}

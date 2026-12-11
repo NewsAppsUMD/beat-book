@@ -291,6 +291,17 @@ def snapshot_version(book_id: str) -> Optional[int]:
     return n
 
 
+def forget_version(book_id: str, n: int) -> None:
+    """Undo ``snapshot_version`` for an update that then failed to save: the
+    files in ``output/`` are still version n, so the copy is not an earlier
+    version of anything."""
+    rec = get_book(book_id)
+    if rec is None:
+        return
+    update_book(book_id, versions=[v for v in (rec.get("versions") or []) if v.get("n") != n])
+    shutil.rmtree(version_dir(rec["stem"], n), ignore_errors=True)
+
+
 def delete_versions(stem: str) -> None:
     """Remove every saved version of a book (when the book is deleted)."""
     if stem:

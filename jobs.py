@@ -940,6 +940,14 @@ async def run_update(
             refresh=kind == "research")
         if do_research:
             _record_stage(manifest, "research", t_research)
+        # A run that died early may not have recorded the facts it was given;
+        # the next update needs them to keep earlier web claims' quotes.
+        research_trace.setdefault("prior_facts", prior_facts)
+        research_errors = [e for e in manifest["errors"] if e.startswith("research:")]
+        if not adding and research_errors:
+            # Research was the whole update. "Nothing new" would be untrue.
+            return await fail(f"Web research failed ({research_errors[-1][len('research: '):]}), "
+                              "so the book was left as it was.")
         if not adding and final_md == current_md:
             store.update_book(book_id, status="ready", update_error="")
             await emit({"type": "update_unchanged",
@@ -975,7 +983,7 @@ async def run_update(
         changes = _draft_diff(current_md, final_md)
         n = store.snapshot_version(book_id)
         if n is None:
-            return
+            return await fail("This beat book was removed while it was being updated.")
         manifest["corpus"] = _corpus_record(merged_result)
         manifest["update"] = {
             "kind": kind,
@@ -1000,13 +1008,18 @@ async def run_update(
         manifest["status"] = "ready"
         manifest["finished_at"] = time.time()
         manifest["seconds"] = round(manifest["finished_at"] - t_start, 1)
-        _write_files_together({
-            OUTPUT_DIR / filename: final_md,
-            OUTPUT_DIR / f"{stem}.draft.md": revised_md,
-            OUTPUT_DIR / f"{stem}.json": json.dumps(entries, indent=2, ensure_ascii=False),
-            OUTPUT_DIR / f"{stem}_sources.json": json.dumps(sources, indent=2, ensure_ascii=False),
-            OUTPUT_DIR / f"{stem}.manifest.json": json.dumps(manifest, indent=2, ensure_ascii=False, default=str),
-        })
+        try:
+            _write_files_together({
+                OUTPUT_DIR / filename: final_md,
+                OUTPUT_DIR / f"{stem}.draft.md": revised_md,
+                OUTPUT_DIR / f"{stem}.json": json.dumps(entries, indent=2, ensure_ascii=False),
+                OUTPUT_DIR / f"{stem}_sources.json": json.dumps(sources, indent=2, ensure_ascii=False),
+                OUTPUT_DIR / f"{stem}.manifest.json": json.dumps(manifest, indent=2, ensure_ascii=False, default=str),
+            })
+        except Exception:
+            # The live files are still version n, so there is no earlier version n to list.
+            store.forget_version(book_id, n)
+            raise
         # The trimmed-away draft belonged to the build; it no longer matches the book.
         (OUTPUT_DIR / f"{stem}.untrimmed.md").unlink(missing_ok=True)
 

@@ -22,7 +22,7 @@ If the writing agent's first revision drops something, it is shown the missing s
 - A story is skipped as a duplicate if the book already has one with the same link, or with the same title and opening.
 - New stories are added after the existing ones. `story-0` through `story-N` keep their meaning, so existing citations still point at the same stories.
 - Each new story joins the existing topic it is closest to, by embedding similarity. Topics are never relabeled. A story that is close to no topic goes to a new topic called **New material**, and a story can only join a topic the book was built from, not one the reporter left out.
-- The writing agent reads only the new stories. It is given the whole current book and told to add to its sections, not to append an "Update" section.
+- The writing agent reads only the new stories, each one in full, up to 25. Past 25 it reads a share of each topic in full and the opening of the rest. It is given the whole current book and told to add to its sections, not to append an "Update" section.
 
 ## Versions
 
@@ -39,6 +39,8 @@ The book's files are replaced only after every step has succeeded. A failed upda
 A book that is being updated can still be opened. It shows the version it had before.
 
 An update that would change nothing, because every story is a duplicate or the research found nothing new, makes no new version.
+
+A research refresh whose research fails is reported as a failure, not as nothing new. When stories are being added and the research step fails, the update goes ahead without new web facts, as a build does.
 
 ## Limits
 
