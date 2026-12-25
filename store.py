@@ -18,6 +18,13 @@ Design notes:
   concurrent creates can't reserve the same stem.
 
 Status lifecycle: ``queued`` -> ``generating`` -> ``ready`` | ``failed``.
+An update to a ready book moves it ``ready`` -> ``updating`` -> ``ready``; the
+book stays readable throughout because its files are replaced only at the end.
+
+Versions: before an update replaces a book's files, ``snapshot_version`` copies
+them to ``output/versions/<stem>/v<n>/``. The record's ``version`` is the
+number of the files now in ``output/`` (1 for a book that was never updated),
+and ``versions`` lists the earlier snapshots.
 """
 
 from __future__ import annotations
@@ -25,6 +32,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import threading
 import time
 import uuid
@@ -37,7 +45,11 @@ LIBRARY_PATH = OUTPUT_DIR / "library.json"
 
 _LOCK = threading.Lock()
 
-VALID_STATUSES = {"queued", "generating", "ready", "failed"}
+VALID_STATUSES = {"queued", "generating", "updating", "ready", "failed"}
+
+# Every file a book keeps under output/<stem><suffix>. app._BOOK_FILES maps
+# the reader's file names onto these; a test keeps the two in step.
+FILE_SUFFIXES = (".md", ".draft.md", ".untrimmed.md", ".json", "_sources.json", ".manifest.json")
 
 
 def _now() -> float:
@@ -187,8 +199,10 @@ def mark_opened(book_id: str) -> Optional[dict]:
 
 def reconcile_on_startup() -> int:
     """Mark any book left ``queued``/``generating`` (from a prior crash/restart)
-    as ``failed`` — its in-memory job state is gone and can't resume. Returns
-    the number of records changed."""
+    as ``failed`` — its in-memory job state is gone and can't resume. A book
+    left ``updating`` goes back to ``ready``: its files are replaced only at
+    the end of an update, so the version in ``output/`` is still the last good
+    one. Returns the number of records changed."""
     with _LOCK:
         records = _load()
         n = 0
@@ -196,6 +210,11 @@ def reconcile_on_startup() -> int:
             if r.get("status") in ("queued", "generating"):
                 r["status"] = "failed"
                 r["error"] = "interrupted by server restart"
+                r["updated_at"] = _now()
+                n += 1
+            elif r.get("status") == "updating":
+                r["status"] = "ready"
+                r["update_error"] = "The update was interrupted by a server restart; the book is unchanged."
                 r["updated_at"] = _now()
                 n += 1
         if n:
@@ -239,3 +258,51 @@ def adopt_orphan_files() -> int:
         if adopted:
             _save(records)
     return adopted
+
+
+# ── Versions ─────────────────────────────────────────────────────────────────
+
+def version_dir(stem: str, n: int) -> Path:
+    """Where version ``n`` of a book's files is kept."""
+    return OUTPUT_DIR / "versions" / stem / f"v{n}"
+
+
+def snapshot_version(book_id: str) -> Optional[int]:
+    """Copy the book's current files to ``output/versions/<stem>/v<n>/``, where
+    n is the record's ``version`` (1 if it was never updated), and list the
+    snapshot in the record's ``versions``. Returns n, or None if there is no
+    such book. Call it just before replacing the files."""
+    rec = get_book(book_id)
+    if rec is None:
+        return None
+    stem = rec["stem"]
+    n = int(rec.get("version") or 1)
+    dest = version_dir(stem, n)
+    dest.mkdir(parents=True, exist_ok=True)
+    for suffix in FILE_SUFFIXES:
+        src = OUTPUT_DIR / f"{stem}{suffix}"
+        if src.is_file():
+            shutil.copy2(src, dest / f"{stem}{suffix}")
+    # What made the files being saved: the previous update, or the build.
+    made_by = (rec.get("last_update") or {}).get("kind") or "initial"
+    entry = {"n": n, "kind": made_by, "saved_at": _now()}
+    versions = [v for v in (rec.get("versions") or []) if v.get("n") != n] + [entry]
+    update_book(book_id, versions=sorted(versions, key=lambda v: v["n"]))
+    return n
+
+
+def forget_version(book_id: str, n: int) -> None:
+    """Undo ``snapshot_version`` for an update that then failed to save: the
+    files in ``output/`` are still version n, so the copy is not an earlier
+    version of anything."""
+    rec = get_book(book_id)
+    if rec is None:
+        return
+    update_book(book_id, versions=[v for v in (rec.get("versions") or []) if v.get("n") != n])
+    shutil.rmtree(version_dir(rec["stem"], n), ignore_errors=True)
+
+
+def delete_versions(stem: str) -> None:
+    """Remove every saved version of a book (when the book is deleted)."""
+    if stem:
+        shutil.rmtree(OUTPUT_DIR / "versions" / stem, ignore_errors=True)

@@ -69,6 +69,9 @@
   let elapsedTimer = null, elapsedStart = null;
   const MAX_FILE_BYTES = 25 * 1024 * 1024;
   let embedConfig = null;  // fetched from /api/embed-config
+  let updateTargetBookId = null;      // book the upload wizard is adding stories to
+  const updateFailures = new Map();   // id → why an update didn't go through
+  const updateResults = new Map();    // id → summary of the update that just finished
 
   function setWorking(on) { working = on; }
   window.addEventListener("beforeunload", (e) => {
@@ -110,7 +113,7 @@
   function isUnread(b) { return b.status === "ready" && !b.opened_at; }
 
   function dotClass(b) {
-    if (b.status === "generating") return "generating";
+    if (b.status === "generating" || b.status === "updating") return "generating";
     if (b.status === "queued") return "queued";
     if (b.status === "failed") return "failed";
     if (isUnread(b)) return "ready";
@@ -191,6 +194,7 @@
 
   function statusLabel(b) {
     if (b.status === "generating") return "Generating…";
+    if (b.status === "updating") return "Updating…";
     if (b.status === "queued") return "Queued";
     if (b.status === "failed") return "Failed";
     if (isUnread(b)) return "New";
@@ -207,10 +211,15 @@
 
   async function openBook(id) {
     const b = books.get(id);
-    if (!b || b.status !== "ready" || !b.stem) return;
+    if (!b || (b.status !== "ready" && b.status !== "updating") || !b.stem) return;
     currentBookId = id;
     showView("reader");
-    window.Reader.open(b.stem, { title: b.title, id, warning: b.warning || "" });
+    window.Reader.open(b.stem, {
+      title: b.title, id, warning: b.warning || "",
+      version: b.version || 1, lastUpdate: b.last_update || null, updateError: b.update_error || "",
+      updating: b.status === "updating",
+      onUpdate: (kind) => beginUpdate(id, kind),
+    });
     if (isUnread(b)) {
       b.opened_at = Date.now() / 1000;       // optimistic
       renderSidebar(); renderLibrary();
@@ -234,7 +243,7 @@
       setShimmerIndeterminate();
       showGeneratingActions(null);
     } else {
-      setGenerating("Generating your beat book", "Reattaching to progress…");
+      setGenerating(b.status === "updating" ? "Updating your beat book" : "Generating your beat book", "Reattaching to progress…");
       setShimmerIndeterminate();
       showGeneratingActions(null);
     }
@@ -261,7 +270,40 @@
       markAllStagesDone();
       setShimmerDeterminate(1);
       stopElapsed();
-      setGenerating("Your beat book is ready", "");
+      const res = updateResults.get(id);
+      setGenerating(res ? "Your beat book is updated" : "Your beat book is ready", res ? describeUpdate(res) : "");
+      showGeneratingActions(id);
+    }
+    if (updateResults.delete(id)) fetchBooks();      // pull the new version number and update details
+  }
+
+  // ── Updating a finished book ─────────────────────────────────────────────
+  function describeUpdate(res) {
+    const bits = [];
+    if (res.stories_added) bits.push(plural(res.stories_added, "story", "stories") + " added");
+    if (res.facts_added) bits.push(plural(res.facts_added, "web fact", "web facts") + " added");
+    if (res.duplicates && res.duplicates.length) bits.push(plural(res.duplicates.length, "duplicate", "duplicates") + " skipped");
+    if (res.version) bits.push(`now version ${res.version}`);
+    return bits.join(" · ");
+  }
+
+  function describeUpdateStart(msg) {
+    if (msg.kind === "research") return "Looking for what's new on the web…";
+    const dups = (msg.duplicates || []).length;
+    let text = `Adding ${plural(msg.stories_added || 0, "story", "stories")}`;
+    if (dups) text += `, skipping ${dups} already in the book`;
+    text += ". Reading them now…";
+    return text;
+  }
+
+  function onUpdateFailed(id) {
+    const text = updateFailures.get(id);
+    updateFailures.delete(id);
+    const b = books.get(id);
+    if (b) b.update_error = text || "";
+    if (id === uiGenBookId && currentView === "create") {
+      stopElapsed(); setShimmerIndeterminate();
+      setGenerating("The update didn't go through", text || "Your beat book is unchanged.");
       showGeneratingActions(id);
     }
   }
@@ -296,6 +338,19 @@
         case "status":
           if (msg.status) setBookStatus(id, msg.status);
           if (drive && msg.status === "generating") { setGenerating("Generating your beat book", "Reviewing your coverage…"); setStage("review"); }
+          if (drive && msg.status === "updating") { setGenerating("Updating your beat book", "Reading the book and its stories…"); setStage("review"); }
+          if (msg.status === "ready" && updateFailures.has(id)) onUpdateFailed(id);
+          break;
+        case "update_started":
+          if (drive) { setGenerating("Updating your beat book", describeUpdateStart(msg)); setStage(msg.kind === "research" ? "research" : "review"); setShimmerIndeterminate(); }
+          break;
+        case "update_done":
+          updateFailures.delete(id);       // an earlier warning, not a failure
+          updateResults.set(id, msg);
+          break;
+        case "update_unchanged":
+          updateFailures.delete(id);
+          if (drive) { stopElapsed(); markAllStagesDone(); setShimmerDeterminate(1); setGenerating("Nothing to update", msg.text || "Your beat book is unchanged."); showGeneratingActions(id); }
           break;
         case "message":
           if (drive && msg.text) setGenerating("Agent", msg.text);
@@ -330,7 +385,8 @@
           if (drive) setGenerating("Research complete", "Handing off to citation matcher…");
           break;
         case "beat_book_markdown_saved":
-          if (drive) { stagesReached.add("write"); stagesReached.add("research"); setGenerating("Matching citations", "Embedding source passages…"); setStage("cite"); setShimmerDeterminate(0.02); }
+          // An update saves its text after citing it, so the build's "now matching citations" would be wrong.
+          if (drive && !(books.get(id) && books.get(id).status === "updating")) { stagesReached.add("write"); stagesReached.add("research"); setGenerating("Matching citations", "Embedding source passages…"); setStage("cite"); setShimmerDeterminate(0.02); }
           break;
         case "citation_progress":
           if (drive) { setGenerating("Matching citations", msg.detail || msg.stage || ""); if (typeof msg.fraction === "number") setShimmerDeterminate(msg.fraction); }
@@ -339,6 +395,10 @@
           onBookReady(id, msg);
           break;
         case "error":
+          // A failed update leaves the book ready and unchanged; the server follows this with status "ready".
+          // The server tags these, so a socket that connects after the update has finished (and so first hears
+          // "ready") still reads the error as the update's, not as a failed book.
+          if (msg.update || (books.get(id) && books.get(id).status === "updating")) { updateFailures.set(id, msg.text || "The update didn't go through."); break; }
           setBookStatus(id, "failed", msg.text);
           if (drive) { setGenerating("Something went wrong", msg.text || "Please try again."); setShimmerIndeterminate(); showGeneratingActions(null); }
           break;
@@ -350,14 +410,14 @@
 
   function reconnectActive() {
     for (const b of books.values()) {
-      if ((b.status === "generating" || b.status === "queued") && !bookSockets.has(b.id)) {
+      if ((b.status === "generating" || b.status === "queued" || b.status === "updating") && !bookSockets.has(b.id)) {
         connectBookWs(b.id);
       }
     }
   }
 
   function maybePoll() {
-    const anyActive = [...books.values()].some(b => b.status === "generating" || b.status === "queued");
+    const anyActive = [...books.values()].some(b => b.status === "generating" || b.status === "queued" || b.status === "updating");
     if (anyActive && !pollTimer) {
       pollTimer = setInterval(() => { if (!document.hidden) fetchBooks(); }, 25000);
     } else if (!anyActive && pollTimer) {
@@ -376,7 +436,7 @@
     const b = books.get(id);
     if (!b) return;
     const actions = [];
-    if (b.status === "ready") actions.push(["Open", () => openBook(id)]);
+    if (b.status === "ready" || b.status === "updating") actions.push(["Open", () => openBook(id)]);
     actions.push(["Rename", () => renameBook(id)]);
     actions.push(["Delete", () => deleteBook(id), "danger"]);
     bookMenuEl = document.createElement("div");
@@ -429,11 +489,81 @@
   function newBook() {
     closeSearch();
     uiGenBookId = null; currentBookId = null;
+    updateTargetBookId = null; applyUpdateMode();
     resetWizard();
     switchScreen("upload");
     showView("create");
     renderSidebar();
     uploadBtn.disabled = selectedFiles.length === 0 && !urlInput.value.trim();
+  }
+
+  // The upload and preview screens double as "add stories to an existing book".
+  const uploadTitleEl = $("upload-title"), uploadSubtitleEl = $("upload-subtitle");
+  const UPLOAD_TITLE = uploadTitleEl.textContent, UPLOAD_SUBTITLE = uploadSubtitleEl.textContent;
+  const RUN_BTN_TEXT = previewRunBtn.textContent;
+
+  function applyUpdateMode() {
+    const b = updateTargetBookId ? books.get(updateTargetBookId) : null;
+    uploadTitleEl.textContent = b ? "Add stories" : UPLOAD_TITLE;
+    uploadSubtitleEl.textContent = b
+      ? `Add newer coverage to “${b.title || "this beat book"}”. The stories are read the same way, then worked into the book without changing anything it already says. The current version is kept.`
+      : UPLOAD_SUBTITLE;
+    previewRunBtn.textContent = b ? "Add to beat book" : RUN_BTN_TEXT;
+    const picker = $("embed-model-selector");        // an update uses the model the book's citations were made with
+    if (picker) picker.classList.toggle("update-hidden", !!b);
+    if (b) previewSummary.textContent = previewSummary.textContent.replace("then run the pipeline.", "then add them to the beat book.");
+  }
+
+  function beginUpdate(id, kind) {
+    if (kind === "stories") startAddStories(id);
+    else if (kind === "research") refreshResearch(id);
+  }
+
+  function startAddStories(id) {
+    const b = books.get(id);
+    if (!b || b.status !== "ready") return;
+    closeSearch();
+    uiGenBookId = null; currentBookId = null;
+    resetWizard();
+    updateTargetBookId = id;
+    applyUpdateMode();
+    switchScreen("upload");
+    showView("create");
+    renderSidebar();
+  }
+
+  async function refreshResearch(id) {
+    const b = books.get(id);
+    if (!b || b.status !== "ready") return;
+    if (!window.confirm("Refresh web research for this beat book?\n\nA research agent will search the web for newer facts and add the ones it can verify. Nothing already in the book changes, and the current version is kept. This uses your research provider and costs money.")) return;
+    await submitUpdate(id, { kind: "research" }, "Refreshing web research");
+  }
+
+  async function submitUpdate(id, body, label) {
+    resetStats(); resetStages();
+    uiGenBookId = id; currentBookId = id;
+    setGenerating(label, "Sending to the queue…");
+    setStage("review"); setShimmerIndeterminate(); startElapsed();
+    showView("create"); switchScreen("generating");
+    showGeneratingActions(null);
+    try {
+      const resp = await fetch(`/books/${encodeURIComponent(id)}/updates`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        stopElapsed(); setShimmerIndeterminate();
+        setGenerating("Couldn't start the update", data.error || "The server refused the update.");
+        showGeneratingActions(id);
+        return;
+      }
+      setWorking(false);
+      updateTargetBookId = null; applyUpdateMode();
+      await fetchBooks();                            // pulls the book's new "updating" status
+      connectBookWs(id);
+    } catch (err) {
+      stopElapsed(); setShimmerIndeterminate();
+      setGenerating("Couldn't start the update", err.message);
+      showGeneratingActions(id);
+    }
   }
 
   $("new-book-btn").addEventListener("click", newBook);
@@ -559,7 +689,7 @@
         else if (msg.type === "source_progress") { ingestStep.textContent = `Processing ${msg.source_label}`; ingestDetail.textContent = msg.detail || "Working…"; }
         else if (msg.type === "source_done") { ingestDetail.textContent = `${msg.excluded ? "Excluded" : "Entries"}: ${msg.num_entries}`; }
         else if (msg.type === "error") { ingestStep.textContent = msg.error || "Ingestion failed"; ingestDetail.textContent = ""; es.close(); uploadBtn.disabled = false; setWorking(false); uploadStatus.hidden = true; }
-        else if (msg.type === "done") { es.close(); renderPreview(msg); switchScreen("preview"); $("create-scroll").scrollTo({ top: 0 }); setWorking(false); uploadStatus.hidden = true; }
+        else if (msg.type === "done") { es.close(); renderPreview(msg); applyUpdateMode(); switchScreen("preview"); $("create-scroll").scrollTo({ top: 0 }); setWorking(false); uploadStatus.hidden = true; }
       };
       es.onerror = () => { ingestStep.textContent = "Ingestion connection lost."; ingestDetail.textContent = ""; es.close(); uploadBtn.disabled = false; setWorking(false); uploadStatus.hidden = true; };
     } catch (err) {
@@ -718,6 +848,11 @@
       stories.push({ title: s.title, content: s.content, date: s.date, author: s.author, organization: s.organization, language: s.language || "", link: s.link, content_type: s.content_type || "article", metadata: s.metadata || {} });
     }
     if (stories.length === 0) return;
+
+    if (updateTargetBookId) {                       // adding to an existing book: no topics to pick, no new pipeline
+      await submitUpdate(updateTargetBookId, { kind: "stories", stories }, "Updating your beat book");
+      return;
+    }
 
     setWorking(true);
     previewRunBtn.disabled = true; previewBackBtn.disabled = true;

@@ -107,7 +107,7 @@ from embed_client import (
 from chat_provider import ChatProvider, get_chat_provider
 from egress import egress_summary
 import store
-from jobs import BookJob, generation_worker
+from jobs import UPDATE_KINDS, BookJob, generation_worker
 
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -814,6 +814,11 @@ class CreateBookRequest(BaseModel):
     web_research: bool = True       # add checked facts from the web (Claude)
 
 
+class UpdateBookRequest(BaseModel):
+    kind: str                                        # "stories" | "research" (see jobs.UPDATE_KINDS)
+    stories: List[StoryIn] = Field(default_factory=list)   # for kind "stories": the stories to add
+
+
 class PatchBookRequest(BaseModel):
     title: Optional[str] = None
     opened: Optional[bool] = None
@@ -865,6 +870,36 @@ async def get_book_file(book_id: str, kind: str):
     path = OUTPUT_DIR / f"{rec['stem']}{spec[0]}"
     if not path.is_file():
         return JSONResponse({"error": "Not available for this beat book."}, status_code=404)
+    return FileResponse(path, media_type=spec[1], headers={"Cache-Control": "no-store"})
+
+
+@app.get("/books/{book_id}/versions")
+async def list_book_versions(book_id: str):
+    """The earlier versions saved by updates, oldest first, plus the current
+    one. Version ``version`` is the file set the reader shows now."""
+    rec = store.get_book(book_id)
+    if not rec:
+        return JSONResponse({"error": "Beat book not found."}, status_code=404)
+    return JSONResponse({
+        "current": int(rec.get("version") or 1),
+        "versions": rec.get("versions") or [],
+    })
+
+
+@app.get("/books/{book_id}/versions/{n}/files/{kind}")
+async def get_book_version_file(book_id: str, n: int, kind: str):
+    """One file of an earlier version, by the same names as ``/files/{kind}``."""
+    rec = store.get_book(book_id)
+    if not rec:
+        return JSONResponse({"error": "Beat book not found."}, status_code=404)
+    spec = _BOOK_FILES.get(kind)
+    if spec is None:
+        return JSONResponse({"error": f"Unknown file '{kind}'."}, status_code=404)
+    if n not in {v.get("n") for v in (rec.get("versions") or [])}:
+        return JSONResponse({"error": "No such version."}, status_code=404)
+    path = store.version_dir(rec["stem"], n) / f"{rec['stem']}{spec[0]}"
+    if not path.is_file():
+        return JSONResponse({"error": "Not available for this version."}, status_code=404)
     return FileResponse(path, media_type=spec[1], headers={"Cache-Control": "no-store"})
 
 
@@ -943,6 +978,44 @@ async def create_book_endpoint(body: CreateBookRequest):
     return JSONResponse({"book_id": rec["id"], "stem": rec["stem"], "status": "queued"})
 
 
+@app.post("/books/{book_id}/updates")
+async def update_book_endpoint(book_id: str, body: UpdateBookRequest):
+    """Enqueue an update to a finished book: add stories to it, or rerun web
+    research on it. Returns at once; progress streams over WS /ws/books/{id}.
+    The book stays readable, and unchanged, until the update has succeeded."""
+    rec = store.get_book(book_id)
+    if not rec:
+        return JSONResponse({"error": "Beat book not found."}, status_code=404)
+    if body.kind not in UPDATE_KINDS:
+        return JSONResponse({"error": f"Unknown update '{body.kind}'. Use one of: {', '.join(UPDATE_KINDS)}."},
+                            status_code=400)
+    if rec.get("status") != "ready":
+        return JSONResponse({"error": f"This beat book is {rec.get('status')}; wait for that to finish."},
+                            status_code=409)
+    old = book_jobs.get(book_id)
+    if old is not None and not old.done.is_set():
+        return JSONResponse({"error": "This beat book is still being worked on."}, status_code=409)
+    stories = [
+        {k: v for k, v in s.model_dump().items() if v or k in ("title", "content")}
+        for s in body.stories
+    ]
+    if body.kind == "stories" and not stories:
+        return JSONResponse({"error": "No stories provided."}, status_code=400)
+    stem = rec.get("stem", "")
+    if not (OUTPUT_DIR / f"{stem}_sources.json").is_file() or not (OUTPUT_DIR / f"{stem}.md").is_file():
+        return JSONResponse(
+            {"error": "This beat book's stories weren't saved, so it can't be updated. Build it again to update it."},
+            status_code=409)
+
+    store.update_book(book_id, status="updating", update_error="")
+    job = BookJob(book_id=book_id, kind=body.kind, new_stories=stories if body.kind == "stories" else None,
+                  style=rec.get("style") or "narrative", status="updating")
+    book_jobs[book_id] = job
+    if job_queue is not None:
+        await job_queue.put(book_id)
+    return JSONResponse({"book_id": book_id, "kind": body.kind, "status": "updating"})
+
+
 @app.patch("/books/{book_id}")
 async def patch_book_endpoint(book_id: str, body: PatchBookRequest):
     rec = store.get_book(book_id)
@@ -961,9 +1034,9 @@ async def delete_book_endpoint(book_id: str):
     if not rec:
         return JSONResponse({"error": "Beat book not found."}, status_code=404)
     job = book_jobs.get(book_id)
-    if rec.get("status") == "generating" and job and not job.done.is_set():
+    if rec.get("status") in ("generating", "updating") and job and not job.done.is_set():
         return JSONResponse(
-            {"error": "Cannot delete a beat book while it is generating."},
+            {"error": f"Cannot delete a beat book while it is {rec['status']}."},
             status_code=409,
         )
     removed = store.delete_book(book_id)
@@ -975,6 +1048,7 @@ async def delete_book_endpoint(book_id: str):
             except OSError:
                 pass
         shutil.rmtree(SANDBOX_ROOT / book_id, ignore_errors=True)
+        store.delete_versions(stem)
     book_jobs.pop(book_id, None)
     return JSONResponse({"ok": True})
 

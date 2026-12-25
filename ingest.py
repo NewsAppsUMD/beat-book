@@ -1422,13 +1422,18 @@ def _make_chunks(text: str) -> list[str]:
     return chunks
 
 
-def _dedup_key(story: Story) -> str:
-    """Stable key for deduplicating stories that show up in two overlapping
-    chunks. Title + first 200 chars of body is specific enough to distinguish
-    different events that happen to share a headline."""
-    title = re.sub(r"\s+", " ", story.title.lower().strip())
-    body_prefix = re.sub(r"\s+", " ", story.content[:200].lower().strip())
+def dedup_key_for(title: str, content: str) -> str:
+    """Stable key for deduplicating stories. Title + first 200 chars of body
+    is specific enough to distinguish different events that happen to share a
+    headline."""
+    title = re.sub(r"\s+", " ", (title or "").lower().strip())
+    body_prefix = re.sub(r"\s+", " ", (content or "")[:200].lower().strip())
     return f"{title}||{body_prefix}"
+
+
+def _dedup_key(story: Story) -> str:
+    """Key for deduplicating stories that show up in two overlapping chunks."""
+    return dedup_key_for(story.title, story.content)
 
 
 def _normalize_chunk(

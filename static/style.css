@@ -1345,7 +1345,7 @@ a:focus-visible {
   background: transparent;
 }
 
-.status-dot.generating { background: var(--accent); animation: pulseDot 1.3s ease-in-out infinite; }
+.status-dot.generating, .status-dot.updating { background: var(--accent); animation: pulseDot 1.3s ease-in-out infinite; }
 .status-dot.ready { background: var(--success); }
 .status-dot.failed { background: var(--danger); }
 .status-dot.queued {
@@ -1453,7 +1453,7 @@ a:focus-visible {
   font-weight: 500;
 }
 
-.library-card-status.generating { color: var(--accent); }
+.library-card-status.generating, .library-card-status.updating { color: var(--accent); }
 .library-card-status.ready { color: var(--success); }
 .library-card-status.failed { color: var(--danger); }
 .library-card-status.queued { color: var(--text-muted); }
@@ -2216,3 +2216,32 @@ details[open] > .bt-stage-head .bt-chevron { transform: rotate(180deg); }
   .bt-kv { grid-template-columns: 1fr; gap: 0.1rem; }
   .bt-kv dd { margin-bottom: 0.4rem; }
 }
+
+/* ── Updating a book ──────────────────────────────────────────────────────── */
+.reader-update + .reader-howmade { margin-left: 0.4rem; }
+.reader-update[hidden] { display: none; }
+.reader-update:disabled { opacity: 0.55; cursor: default; }
+.update-hidden { display: none !important; }
+
+.book-menu-hint { display: block; margin-top: 0.1rem; font-size: 0.76rem; color: var(--text-faint); }
+.book-menu-item.has-hint { min-width: 230px; }
+
+.book-update-note {
+  margin: -1rem 0 1.25rem; padding: 0.7rem 1rem; border-radius: var(--radius);
+  background: var(--accent-soft); border: 1px solid var(--border-strong);
+  color: var(--text); font-size: 0.9rem; line-height: 1.5;
+}
+.book-update-note > summary { cursor: pointer; }
+.book-update-failed {
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+  border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+}
+.book-update-failed strong { color: var(--danger); }
+.book-update-note + .book-update-note, .book-update-note + .book-damaged { margin-top: 0; }
+.book-update-body { margin-top: 0.7rem; }
+.book-update-body h4 { margin: 0.8rem 0 0.25rem; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); }
+.book-update-body h4:first-child { margin-top: 0; }
+.book-update-body ul { margin: 0.2rem 0 0; padding-left: 1.2rem; }
+.book-update-body li { margin: 0.2rem 0; }
+.book-update-body .muted { color: var(--text-faint); }
+.book-update-versions a { margin-right: 0.8rem; color: var(--accent); text-decoration: underline; }

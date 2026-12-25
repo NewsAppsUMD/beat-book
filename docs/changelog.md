@@ -1,5 +1,15 @@
 # Beat Book Builder — Changelog
 
+## Session: October 21, 2026 — Updating a finished book
+
+- A book can now take in new material without a rebuild. The reader has an **Update** menu with two actions: **Add stories** (upload more files or URLs) and **Refresh web research**. See `docs/updating-books.md`.
+- The book only grows. The writing agent is given the current book and the newly added stories, and told to work them into the existing sections and keep every existing sentence. The result is checked: every claim (a sentence of six words or more, a list item or a table row) and every heading must still be there. If the first revision drops any, the model is shown them and asked once to restore them; a second failure leaves the book untouched. The title is put back if the model changes it.
+- A book's corpus is rebuilt from `<stem>_sources.json` and the manifest, so an update no longer needs the in-memory upload session. New stories are added after the existing ones, so `story-N` ids keep their meaning. A story already in the book (same link, or same title and opening) is skipped. Each new story joins the nearest existing topic by embedding similarity, limited to the topics the book was built from, or a new topic called "New material". Nothing is relabeled.
+- Before an update replaces a book's files, the old ones are saved under `output/versions/<stem>/v<n>/`. The reader shows "Version N" under the title; opening it lists the stories added, the new text and links to earlier versions. A failed update leaves the book ready and unchanged, with the reason in `update_error`, and a book being updated can still be read.
+- Research on an update is told which facts earlier runs added, so it neither repeats nor reinserts them, and a refresh is told to look for what has happened since. Earlier web claims keep their quotes and pages through the citation step.
+- `run_generation`'s research and citation blocks are now `_run_research_step` and `_run_citation_step` in `jobs.py`, shared with the update job. A build behaves as before.
+- New: `book_loader.py`, `update.py`, `POST /books/{id}/updates`, `GET /books/{id}/versions`, `tests/test_update.py`.
+
 ## Session: October 2, 2026 — Quoting by pointing on Ollama
 
 - Qwen 3.6, run locally, met every hard target in the research evaluation but added 1 fact of 9 submitted. Three were rejected because the quote it typed wasn't on the page, and three because the date wasn't in the quote.
