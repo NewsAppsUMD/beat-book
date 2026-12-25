@@ -78,6 +78,26 @@ def test_attribution_uses_model_name_only_when_it_matches_the_page():
     assert attr.startswith("(loevy.com, retrieved ")
 
 
+def test_a_publisher_named_on_the_page_or_by_the_hosts_initials_is_kept():
+    cover = "Issue Papers\n2027 Legislative Session\nDEPARTMENT OF LEGISLATIVE SERVICES 2026\n" + "Body text. " * 600
+    url = "https://dls.maryland.gov/pubs/prod/issue_papers.pdf"
+    for given in ("Department of Legislative Services", "Maryland Department of Legislative Services"):
+        assert rf.attribution_for(given, "Dec 2026", url, "Issue Papers", page_text=cover)[1] == given
+    # Initials alone are enough when the page text gives no help.
+    assert rf.name_matches_page("Maryland State Archives", "https://msa.maryland.gov/x", "2027 Session")
+    # An outlet the page only cites mid-text is not its publisher.
+    cited = "Body text. " * 300 + "The Baltimore Sun first reported the vote. " + "Body text. " * 300
+    assert rf.attribution_for("Baltimore Sun", "", url, "Issue Papers", page_text=cited)[1] == "dls.maryland.gov"
+    assert not rf.name_matches_page("Services", url, "Issue Papers", cover)      # one word is not a phrase
+
+
+def test_the_fallback_name_reads_the_title_properly():
+    assert rf._site_from_title("Committee Assignments for 2027 &#8211; Conduit Street") == "Conduit Street"
+    assert rf._site_from_title("Maryland General Assembly - 2027 Session") == "Maryland General Assembly"
+    assert rf._site_from_title("Pettigrew begins | Chicago Housing Authority") == "Chicago Housing Authority"
+    assert rf._site_from_title("Issue Papers") == ""
+
+
 def test_app_written_attributions_are_recognized():
     import citation_matcher as cm
     assert cm.attributed_sources("x (loevy.com, retrieved Sep 2026).") == ["loevy.com"]

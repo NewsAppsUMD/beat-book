@@ -23,6 +23,7 @@ text, and the app does the copying.
 from __future__ import annotations
 
 import datetime
+import html
 import re
 import time
 import unicodedata
@@ -198,23 +199,54 @@ def _norm(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", (s or "").lower())
 
 
-def name_matches_page(name: str, url: str, title: str) -> bool:
-    """Does a source name plausibly refer to this page (host or title)?"""
+# How much of a page's start and end is searched for a publisher's name:
+# the masthead, byline and cover page, and the footer and copyright line.
+_NAME_ZONE = 2000
+
+
+def name_matches_page(name: str, url: str, title: str, page_text: str = "") -> bool:
+    """Does a source name plausibly refer to this page? It does when the
+    host or the title has it, when its initials are a label of the host
+    ("Department of Legislative Services" on dls.maryland.gov), or when a
+    name of two or more words appears as a phrase at the start or end of
+    the page, where a publisher names itself. A name found only mid-page
+    is more likely an outlet the page cites. One word more or less at
+    either end of the name is allowed, so "Maryland Department of
+    Legislative Services" matches a cover page without "Maryland"."""
     generic = {"the", "of", "and", "press", "release", "news", "report", "website", "page"}
     words = [w for w in re.findall(r"[a-z0-9]+", (name or "").lower()) if w not in generic]
     if not words:
         return False
-    host = _norm((urlparse(url).hostname or "").removeprefix("www."))
+    hostname = (urlparse(url).hostname or "").lower().removeprefix("www.")
+    host = _norm(hostname)
     if len("".join(words)) >= 3 and "".join(words) in host:
         return True
-    hay = f" {' '.join(re.findall(r'[a-z0-9]+', (title or '').lower()))} "
-    return all(f" {w} " in hay for w in words)
+    hay = f" {' '.join(re.findall(r'[a-z0-9]+', html.unescape(title or '').lower()))} "
+    if all(f" {w} " in hay for w in words):
+        return True
+    labels = hostname.split(".")
+    for run in (words, words[1:], words[:-1]):
+        if len(run) >= 3 and "".join(w[0] for w in run) in labels:
+            return True
+    every = re.findall(r"[a-z0-9]+", (name or "").lower())
+    if len(words) >= 2 and page_text:
+        zones = [f" {' '.join(re.findall(r'[a-z0-9]+', z.lower()))} "
+                 for z in (page_text[:_NAME_ZONE], page_text[-_NAME_ZONE:])]
+        for run in (every, every[1:], every[:-1]):
+            if len([w for w in run if w not in generic]) >= 2 and any(f" {' '.join(run)} " in z for z in zones):
+                return True
+    return False
 
 
 def _site_from_title(title: str) -> str:
     """"Board Members | Chicago Housing Authority" → "Chicago Housing Authority"."""
-    parts = [p.strip() for p in re.split(r"\s[|–—-]\s", title or "") if p.strip()]
-    return parts[-1] if len(parts) > 1 and len(parts[-1]) <= 60 else ""
+    parts = [p.strip() for p in re.split(r"\s[|–—-]\s", html.unescape(title or "")) if p.strip()]
+    if len(parts) < 2:
+        return ""
+    # "Maryland General Assembly - 2027 Session": the part with a number
+    # names the page, so the site is the other end of the title.
+    site = parts[0] if re.search(r"\d", parts[-1]) and not re.search(r"\d", parts[0]) else parts[-1]
+    return site if len(site) <= 60 else ""
 
 
 _MONTHS = "jan feb mar apr may jun jul aug sep sept oct nov dec".split()
@@ -224,14 +256,14 @@ _PUBLISHED_RE = re.compile(
 
 
 def attribution_for(source_name: str, published: str, url: str, title: str,
-                    now: Optional[float] = None) -> Tuple[str, str]:
+                    now: Optional[float] = None, page_text: str = "") -> Tuple[str, str]:
     """The inline attribution the app writes, and the source name it used.
     The model's name is kept only when it matches the page; otherwise the
     site name from the page title, or the host, is used. A publication date
     is used only when it looks like one; otherwise the retrieval month is
     shown and labeled as such."""
     name = (source_name or "").strip()
-    if not name or not name_matches_page(name, url, title):
+    if not name or not name_matches_page(name, url, title, page_text):
         name = _site_from_title(title) or (urlparse(url).hostname or "").removeprefix("www.")
     name = re.sub(r"[()]", "", name).strip()[:80]
     pub = (published or "").strip().strip(".")

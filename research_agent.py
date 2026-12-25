@@ -881,14 +881,16 @@ class FactDesk:
                               "fact doesn't already say, or move on.")
         attribution, name = attribution_for(str(inp.get("source_name") or ""),
                                             str(inp.get("published") or ""),
-                                            page.get("final_url") or url, page.get("title", ""))
+                                            page.get("final_url") or url, page.get("title", ""),
+                                            page_text=page["text"])
         parts, _ = locate_quote(quote, page["text"])
         record = {
             "id": self.first_id + len(self.accepted),
             "fact": fact, "quote": quote, "quote_parts": parts or [quote], "url": url,
             "sentences": pointed if pointed is not None else None,
             "final_url": page.get("final_url") or url, "title": page.get("title", ""),
-            "source_name": name, "attribution": attribution,
+            "source_name": name, "source_name_given": str(inp.get("source_name") or "").strip(),
+            "attribution": attribution,
             "section": section, "after_line": after_line,
             "text": _fact_text(fact, attribution),
         }
