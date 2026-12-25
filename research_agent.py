@@ -53,6 +53,7 @@ from research_facts import (
     key_words,
     locate_quote,
     placement_note,
+    related_line,
     sections,
     subsections,
 )
@@ -89,9 +90,9 @@ MAX_TOKENS_PER_TURN = 16000
 MAX_TURNS = 10
 # How many turns before the ceiling the model is told to stop researching.
 WRAP_UP_TURNS_LEFT = 2
-WEB_SEARCH_MAX_USES = 6
+WEB_SEARCH_MAX_USES = 12
 # Network fetches per run. Repeats and cached pages don't count.
-WEB_FETCH_MAX_USES = 8
+WEB_FETCH_MAX_USES = 12
 # A fact from a page already quoted repeats an accepted one when this share
 # of the shorter fact's key words is in the other.
 DUPLICATE_OVERLAP = 0.7
@@ -242,10 +243,12 @@ def _build_tools(provider: str) -> List[Dict[str, Any]]:
                         "The exact heading of the section or subsection it belongs in, "
                         "from the lists in the first message.")},
                     "after_line": {"type": "string", "description": (
-                        "Optional. The first words (at least 12 characters) of the existing "
-                        "paragraph or bullet the fact adds to, copied exactly. The fact is "
-                        "placed right after it: under a bullet as a sub-bullet, after a "
-                        "paragraph as a new paragraph. Leave empty to add at the end of the section.")},
+                        "The first words (at least 12 characters) of the existing paragraph "
+                        "or bullet the fact adds to, copied exactly. The fact is placed right "
+                        "after it: under a bullet as a sub-bullet, after a paragraph as a new "
+                        "paragraph. Leave empty only when no line in the section is about the "
+                        "same person, body, law or event; the fact then goes at the end of the "
+                        "section, after whatever happens to be last there.")},
                 },
                 "required": ["fact", "quote", "url", "source_name", "section"],
             },
@@ -445,8 +448,12 @@ For each fact:
 - `url`, `source_name`, `published`: the page, who published it, and its \
   date if the page gives one.
 - `section` and `after_line`: where it belongs. Use an exact section heading \
-  from the list in the first message. To add detail about an existing \
-  person, bullet or paragraph, set `after_line` to its first words.
+  from the list in the first message. Set `after_line` to the first words of \
+  the line the fact updates or adds to: the bullet for that person or body, \
+  or the paragraph on that law, vote or event. A fact with no `after_line` \
+  lands at the end of the section, which is often the tail of an unrelated \
+  list. Choose the section whose existing lines are about the same thing: \
+  an election result goes with the election coverage, not the source list.
 
 If a fact is rejected, the reason says what to fix. Fix it and resubmit, or \
 drop it. Plain, factual register: no dramatic framing. Do not add a fact \
@@ -462,7 +469,12 @@ match the beat's geography and skip the rest.
 # Workflow
 
 1. Read the beat book and list the gaps (to yourself; don't narrate).
-2. Search and fetch. Batch several searches or fetches in one turn when you can.
+2. Search and fetch. Batch several searches or fetches in one turn when you can. \
+   A run allows {max_searches} searches and {max_fetches} page fetches, and \
+   nothing tells you how many are left, so keep count. Start with the gaps \
+   that matter most to a reporter, and hold back a few searches for \
+   follow-ups: a search that finds nothing usable, or a fact that needs a \
+   better source.
 3. Submit facts as soon as you have their quotes. Several `submit_fact` \
    calls can go in one turn.
 4. Call `finalize_research` when done. {max_turns} turns is a ceiling, not a target.
@@ -883,8 +895,15 @@ class FactDesk:
         self.accepted.append(record)
         self.trace["facts_accepted"].append(record)
         note = placement_note(self.draft, section, after_line)
-        if note:
-            record["after_line"] = ""
+        if note or not after_line:
+            # No line named, or none matched: put it with the line it is
+            # plainly about, if one stands out, before settling for the end.
+            record["after_line"] = related_line(self.draft, section, fact)
+            if record["after_line"]:
+                record["placed_by"] = "related_line"
+                note = f" It was placed after the line that begins “{record['after_line'][:60]}”."
+            elif not note:
+                note = " With no `after_line`, it was placed at the end of the section."
         return f"Accepted as fact #{record['id']}. It will read: {record['text']}{note}"
 
     def final_markdown(self) -> str:
@@ -947,7 +966,8 @@ async def run_research_agent(
     choice = research_provider()
     trace.update({"provider": backend.provider, "model": backend.model, "search": choice["search"]})
     system_prompt = SYSTEM_PROMPT_TEMPLATE.format(
-        suggested_sources=SUGGESTED_SOURCES, max_turns=MAX_TURNS)
+        suggested_sources=SUGGESTED_SOURCES, max_turns=MAX_TURNS,
+        max_searches=WEB_SEARCH_MAX_USES, max_fetches=WEB_FETCH_MAX_USES)
     if refresh:
         system_prompt += REFRESH_NOTE
     if choice["search"] is None:

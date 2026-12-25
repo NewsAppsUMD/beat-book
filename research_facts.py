@@ -507,6 +507,61 @@ def _target_line(lines: List[str], bounds: Tuple[int, int], after_line: str) -> 
     return None
 
 
+_RULE_RE = re.compile(r"^\s*([-*_])(\s*\1){2,}\s*$")
+_LEAD_RE = re.compile(r"^\*\*(.+?)\*\*")
+
+
+def _is_placeable(line: str) -> bool:
+    """A line a fact can follow: not blank, a heading, a rule, a table's
+    header separator, or a bold label that only names a group of lines."""
+    text = line.strip()
+    if not text or _heading(line)[0] or _RULE_RE.match(line):
+        return False
+    if re.match(r"^\|?[\s:|-]+\|?$", text):
+        return False
+    return not re.fullmatch(r"\*\*[^*]+\*\*:?", text)
+
+
+def related_line(markdown: str, section: str, fact: str) -> str:
+    """The line in the section that a fact with no usable `after_line` most
+    plainly adds to, as text `after_line` accepts; "" if none stands out.
+
+    A line qualifies when it shares two key words with the fact, or one that
+    is in the line's bold lead-in (the person or body a bullet is about).
+    Two lines that qualify equally mean no line stands out.
+
+    Only sections that end in a list are searched. There the end of the
+    section is the tail of whichever group of bullets comes last; after
+    closing prose it is a fair place for a new paragraph."""
+    lines = markdown.split("\n")
+    bounds = _section_bounds(lines, section)
+    words = set(key_words(fact))
+    if bounds is None or not words:
+        return ""
+    last = bounds[1] - 1
+    while last > bounds[0] and (not lines[last].strip() or _RULE_RE.match(lines[last])):
+        last -= 1
+    if not _is_markdown_list_item(lines[last]):
+        return ""
+    scored = []
+    for i in range(bounds[0] + 1, bounds[1]):
+        if not _is_placeable(lines[i]):
+            continue
+        body = re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+", "", lines[i])
+        lead = _LEAD_RE.match(body)
+        in_lead = len(words & set(key_words(lead.group(1)))) if lead else 0
+        shared = len(words & set(key_words(body)))
+        if shared >= 2 or in_lead:
+            scored.append(((in_lead, shared), i, body))
+    if not scored:
+        return ""
+    scored.sort(key=lambda s: s[0], reverse=True)
+    if len(scored) > 1 and scored[1][0] == scored[0][0]:
+        return ""
+    _, i, body = scored[0]
+    return body if _target_line(lines, bounds, body) == i else ""
+
+
 def _indent_for_child(line: str) -> str:
     m = re.match(r"^(\s*)((?:[-*+]|\d+[.)])\s+)", line)
     return (m.group(1) + " " * len(m.group(2))) if m else "  "
@@ -534,7 +589,8 @@ def insert_facts(markdown: str, facts: List[Dict[str, Any]]) -> str:
         target = _target_line(lines, bounds, f.get("after_line") or "")
         if target is None:
             last = end - 1
-            while last > start and not lines[last].strip():
+            # A rule closing the section belongs to the next one.
+            while last > start and (not lines[last].strip() or _RULE_RE.match(lines[last])):
                 last -= 1
             if last > start and _is_markdown_list_item(lines[last]):
                 indent = re.match(r"^(\s*)", lines[last]).group(1)

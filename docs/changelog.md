@@ -8,6 +8,8 @@
 - A request the model declines is retried on an older model by the API (`ANTHROPIC_REFUSAL_FALLBACK=off` turns this off). A refusal that still stands stops the write, or ends research with the facts accepted so far.
 - If the model spends its whole output budget thinking, the final write is asked again with a larger budget.
 - The build record shows the effort level next to the writing model.
+- Web facts land where they belong more often. When research names no line for a fact and the section ends in a list, the app puts the fact under the line it is plainly about (two shared key words, or one in a bullet's bold lead-in). Otherwise it goes at the end of the section, above any closing rule. The prompt now asks for the line and for the section that covers the same subject.
+- Research gets 12 searches and 12 page fetches per run, up from 6 and 8, and the prompt states both limits. Sonnet 5.6 batches searches and used all six in its first two turns.
 
 ## Session: October 21, 2026 — Updating a finished book
 

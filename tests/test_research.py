@@ -123,6 +123,83 @@ def test_placement_errors_are_explained():
     assert rf.find_placement(DRAFT, "beat overview", "") is None      # case-insensitive heading
 
 
+GROUPED = """# Statehouse Beat Book
+
+## Beat Overview
+
+The legislature meets from January to April.
+
+---
+
+## Key Sources & Players
+
+**State leadership**
+- **Gov. Wes Moore:** Supports the school plan but proposes cuts.
+- **Bill Ferguson and Adrienne Jones:** presiding officers of the two chambers.
+
+**Advocates and experts**
+- **Common Cause Maryland:** Voting rights.
+- **Maryland Tech Council:** Supports data centers.
+
+## Background & Context
+
+The school plan grew from a state commission.
+"""
+
+
+def test_a_fact_with_no_line_named_goes_with_the_line_it_is_about():
+    section = "Key Sources & Players"
+    speaker = "Joseline Pena-Melnyk was elected House speaker, succeeding Adrienne Jones."
+    assert rf.related_line(GROUPED, section, speaker).startswith("**Bill Ferguson and Adrienne Jones:**")
+    # One shared word is enough when it names who the bullet is about.
+    assert rf.related_line(GROUPED, section, "Moore won a second term in November.").startswith("**Gov. Wes Moore:**")
+    # "Maryland" leads two bullets, so neither stands out; nor does a fact about something else.
+    assert rf.related_line(GROUPED, section, "Maryland has 24 school districts.") == ""
+    assert rf.related_line(GROUPED, section, "The comptroller sits on the Board of Public Works.") == ""
+    # After closing prose the end of the section is a fair place, so nothing is chosen.
+    assert rf.related_line(GROUPED, "Background & Context", "The state commission on the school plan met in 2016.") == ""
+    assert rf.related_line(GROUPED, "No such section", speaker) == ""
+
+
+def test_a_fact_at_the_end_of_a_section_stays_above_its_closing_rule():
+    out = rf.insert_facts(GROUPED, [{"text": "Session ended April 13 (WYPR, Apr 2026).",
+                                     "section": "Beat Overview", "after_line": ""}])
+    lines = out.split("\n")
+    assert lines.index("Session ended April 13 (WYPR, Apr 2026).") < lines.index("---")
+    assert _lines_in_order(GROUPED, out)
+
+
+def test_the_desk_places_an_unanchored_fact_and_says_where(tmp_path, monkeypatch):
+    import research_agent as ra
+    page = "Joseline Pena-Melnyk was elected House speaker on Tuesday, succeeding Adrienne Jones, who remains a delegate."
+    url = "https://example.org/speaker"
+    fetcher = B(read={url: {"text": page, "final_url": url, "title": "New speaker", "sentences": []}})
+    trace = {"facts_accepted": [], "facts_rejected": []}
+    desk = ra.FactDesk(GROUPED, fetcher, trace)
+    fact = {"fact": "Joseline Pena-Melnyk was elected House speaker, succeeding Adrienne Jones.",
+            "quote": page, "url": url, "source_name": "Example", "section": "Key Sources & Players"}
+    reply = desk.submit(dict(fact))
+    assert reply.startswith("Accepted") and "placed after the line that begins" in reply
+    assert trace["facts_accepted"][0]["placed_by"] == "related_line"
+    lines = desk.final_markdown().split("\n")
+    i = lines.index("- **Bill Ferguson and Adrienne Jones:** presiding officers of the two chambers.")
+    assert lines[i + 1].startswith("  - Joseline Pena-Melnyk was elected House speaker")
+    # Nothing related: the end of the section, and the reply says so.
+    page2 = "The comptroller sits on the Board of Public Works, which approves state contracts."
+    fetcher.read["https://example.org/bpw"] = {"text": page2, "final_url": "https://example.org/bpw", "title": "BPW", "sentences": []}
+    reply = desk.submit({"fact": "The comptroller sits on the Board of Public Works.", "quote": page2,
+                         "url": "https://example.org/bpw", "source_name": "Example", "section": "Key Sources & Players"})
+    assert "placed at the end of the section" in reply
+
+
+def test_the_prompt_states_the_search_and_fetch_limits():
+    import research_agent as ra
+    prompt = ra.SYSTEM_PROMPT_TEMPLATE.format(suggested_sources="", max_turns=ra.MAX_TURNS,
+                                              max_searches=ra.WEB_SEARCH_MAX_USES, max_fetches=ra.WEB_FETCH_MAX_USES)
+    assert f"{ra.WEB_SEARCH_MAX_USES} searches and {ra.WEB_FETCH_MAX_USES} page fetches" in prompt
+    assert ra.WEB_SEARCH_MAX_USES == 12 == ra.build_tools()[0]["max_uses"]
+
+
 # ── The agent loop ─────────────────────────────────────────────────────────
 
 GOOD_QUOTE = "Keith Pettigrew officially began his tenure as Chief Executive Officer of the Chicago Housing Authority on April 20, 2026."
