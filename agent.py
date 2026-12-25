@@ -369,7 +369,8 @@ def _final_max_tokens(target_words: int) -> int:
 def _build_doc_spec(style: str = "narrative",
                     target_words: int = DEFAULT_TARGET_WORDS,
                     revise_from_words: int | None = None,
-                    instructions: str = "") -> str:
+                    instructions: str = "",
+                    web_research: bool = True) -> str:
     style_text = STYLE_PRESETS.get(style, STYLE_PRESETS["narrative"])
     if revise_from_words is not None:
         length_text = _revise_length_directive(revise_from_words, target_words)
@@ -377,7 +378,8 @@ def _build_doc_spec(style: str = "narrative",
         length_text = _length_directive(target_words)
     spec = f"{_DOC_STRUCTURE}\n\n{length_text}\n\n{style_text}\n\n{_NO_TOC}"
     # Last, so the reporter's own direction is read after the defaults it may override.
-    extra = custom_instructions.for_writing(instructions, revising=revise_from_words is not None)
+    extra = custom_instructions.for_writing(instructions, revising=revise_from_words is not None,
+                                            web_research=web_research)
     return f"{spec}\n\n{extra}" if extra else spec
 
 
@@ -831,6 +833,7 @@ async def run_agent(
     existing_book: str | None = None,
     check_preserved: Callable[[str], list[str]] | None = None,
     instructions: str = "",
+    web_research: bool = True,
 ) -> None:
     """
     Run the agent loop.
@@ -857,6 +860,9 @@ async def run_agent(
         instructions: the reporter's own direction for the book, already
                cleaned (see custom_instructions.py). Added to both system
                prompts; on an update it guides what is added, not what is kept.
+        web_research: whether the research step will run on this draft. Only
+               used with ``instructions``, to say who handles a request for
+               outside material.
         check_preserved: with ``existing_book``, called with the finished
                revision; returns the existing sentences it lost or changed. If
                any, the model gets one chance to restore them.
@@ -871,7 +877,7 @@ async def run_agent(
         target_words = _clamp_target_words(target_words)
     final_max_tokens = _final_max_tokens(target_words)
     doc_spec = _build_doc_spec(style, target_words, revise_from_words=current_words if revising else None,
-                               instructions=instructions)
+                               instructions=instructions, web_research=web_research)
     system_prompt = (_REVISE_EXPLORE_TEMPLATE if revising else _EXPLORE_TEMPLATE).format(doc_spec=doc_spec)
     write_system_prompt = (_REVISE_WRITE_TEMPLATE if revising else _WRITE_TEMPLATE).format(doc_spec=doc_spec)
 

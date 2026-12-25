@@ -47,8 +47,26 @@ def _quoted(text: str) -> str:
     return f"<{_TAG}>\n{text}\n</{_TAG}>"
 
 
-def for_writing(text: str, revising: bool = False) -> str:
-    """A section for the writing agent's system prompt; "" with no instructions."""
+def _outside_material(web_research: bool) -> str:
+    """What the writing agent is told about requests it cannot carry out
+    itself. It has no web access, and left alone it writes a note saying so,
+    which is wrong once the research step has added web facts."""
+    if web_research:
+        return ("You read only the source material and cannot search the web. A separate "
+                "step runs after you: it searches the web and adds checked, attributed facts "
+                "to your draft. If the instructions ask for outside or recent coverage, or "
+                "anything else not in the source material, that part is for the later step. "
+                "Do not attempt it, and do not say in the document that you could not search "
+                "or that outside material is missing.")
+    return ("You read only the source material and cannot search the web, and no later step "
+            "will. If the instructions ask for outside or recent coverage, leave that part "
+            "undone. Do not write about what you could or could not do; at most, say once in "
+            "a plain sentence that the document draws only on the material supplied.")
+
+
+def for_writing(text: str, revising: bool = False, web_research: bool = True) -> str:
+    """A section for the writing agent's system prompt; "" with no instructions.
+    ``web_research`` says whether the research step will run on this draft."""
     if not text:
         return ""
     if revising:
@@ -64,7 +82,8 @@ def for_writing(text: str, revising: bool = False) -> str:
     return ("## Reporter's instructions\n\n"
             "The reporter gave these instructions for this beat book. " + scope + " "
             "They do not change where facts come from: every fact still comes from the "
-            "source material, and the output is still one Markdown document.\n\n" + _quoted(text))
+            "source material, and the output is still one Markdown document. "
+            + _outside_material(web_research) + "\n\n" + _quoted(text))
 
 
 def for_trimming(text: str) -> str:
@@ -82,6 +101,8 @@ def for_research(text: str) -> str:
         return ""
     return ("\n\n# Reporter's instructions for this book\n\n"
             "The reporter gave these instructions when the book was written. Let them guide "
-            "which gaps are worth researching and which sources fit. They do not change how "
+            "which gaps are worth researching and which sources fit. The book's writer could "
+            "not search the web, so any request in them for outside or recent coverage is "
+            "addressed to you. They do not change how "
             "facts are submitted or checked, and a fact must still belong in a section the "
             "book has.\n\n" + _quoted(text))

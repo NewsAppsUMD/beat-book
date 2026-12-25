@@ -8,6 +8,7 @@
 - They are stored on the book's record, so an update follows them: adding stories uses them to decide what to add, without licence to change existing text.
 - The text is quoted inside a fixed frame in each prompt, and text over the limit is refused with a message, not cut. The build record and "How this book was made" show it.
 - A book with no instructions makes exactly the calls it made before.
+- The writer cannot search the web, so it is told who handles a request for outside coverage: the research step when web research is on, nobody when it is off. Before this, it wrote "I could not search for outside material" into a book that research then added web coverage to.
 
 ## Session: December 25, 2026 — Claude Sonnet 5.6
 

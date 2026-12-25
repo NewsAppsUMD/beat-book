@@ -257,11 +257,11 @@ def _record_stage(manifest: dict, name: str, started: float) -> None:
     manifest["stages"][name] = {"started_at": started, "seconds": round(time.time() - started, 1)}
 
 
-def _with_instructions(text: str) -> dict:
+def _with_instructions(text: str, **more) -> dict:
     """The keyword for a step that takes the reporter's instructions, or
     nothing when there are none, so a book without them makes the same
     calls it always did."""
-    return {"instructions": text} if text else {}
+    return {"instructions": text, **more} if text else {}
 
 
 async def _run_research_step(
@@ -694,7 +694,7 @@ async def run_generation(
             style=style,
             target_words=target_words,
             trace=agent_trace,
-            **_with_instructions(custom_instructions),
+            **_with_instructions(custom_instructions, web_research=web_research),
         )
     except Exception as e:
         traceback.print_exc()
@@ -943,7 +943,8 @@ async def run_update(
                 trace=agent_trace,
                 existing_book=current_md,
                 check_preserved=checker,
-                **_with_instructions(instructions),
+                # Adding stories never searches the web.
+                **_with_instructions(instructions, web_research=False),
             )
             _record_stage(manifest, "write", t_agent)
             if not captured:

@@ -47,6 +47,17 @@ def test_each_step_is_told_what_the_instructions_may_change():
     assert ci.for_writing("") == ci.for_trimming("") == ci.for_research("") == ""
 
 
+def test_the_writer_leaves_requests_for_outside_coverage_to_research():
+    # The writer cannot search. Told nothing, it wrote "I could not search for outside
+    # material" into a book that research then added web coverage to.
+    ask = "Find any recent substantive coverage and add it where it fits."
+    on, off = ci.for_writing(ask), ci.for_writing(ask, web_research=False)
+    assert "that part is for the later step" in on and "do not say in the document that you could not search" in on
+    assert "no later step" in off and "later step." not in off
+    assert "no later step" in ci.for_writing(ask, revising=True, web_research=False)
+    assert "addressed to you" in ci.for_research(ask)
+
+
 # ── The writing agent ────────────────────────────────────────────────────────
 
 def test_the_book_format_is_unchanged_without_instructions():
@@ -150,6 +161,7 @@ def _spy_on_steps(monkeypatch, jobs):
     async def agent(pipeline_result, provider, on_message, on_beat_book, *a, trace=None,
                     existing_book=None, **kw):
         seen["agent"] = kw.get("instructions")
+        seen["agent_web"] = kw.get("web_research")
         seen["agent_keys"] = set(kw)
         trace.update({"stories_read": [], "tool_calls": [], "model_calls": []})
         await on_beat_book("draft.md", (existing_book or DRAFT) + ("- Ask who cut the lake funding in June.\n"
@@ -186,7 +198,9 @@ def test_a_build_passes_the_instructions_to_every_step_and_records_them(tmp_path
     seen = _spy_on_steps(monkeypatch, jobs)
     book, manifest = _build(jobs, store, tmp_path, custom_instructions=ASK)
     assert book["status"] == "ready" and book["custom_instructions"] == ASK
-    assert seen["agent"] == ASK and seen["research"] == ASK
+    assert seen["agent"] == ASK and seen["research"] == ASK and seen["agent_web"] is True
+    _build(jobs, store, tmp_path, custom_instructions=ASK, web_research=False)
+    assert seen["agent_web"] is False                       # the writer is told nobody will search
     assert manifest["custom_instructions"] == ASK
 
 
@@ -194,7 +208,7 @@ def test_a_build_without_instructions_makes_the_calls_it_always_did(tmp_path, mo
     jobs, store = _isolate(tmp_path, monkeypatch)
     seen = _spy_on_steps(monkeypatch, jobs)
     book, manifest = _build(jobs, store, tmp_path)
-    assert "instructions" not in seen["agent_keys"] and "instructions" not in seen["research_keys"]
+    assert not {"instructions", "web_research"} & seen["agent_keys"] and "instructions" not in seen["research_keys"]
     assert "custom_instructions" not in book and manifest["custom_instructions"] == ""
 
 
@@ -209,6 +223,7 @@ def test_an_update_follows_the_instructions_the_book_was_built_with(tmp_path, mo
     rec = store.get_book(book["id"])
     assert rec["version"] == 2 and rec["update_error"] == ""
     assert seen["agent"] == ASK and "research" not in seen       # adding stories never searches the web
+    assert seen["agent_web"] is False
     manifest = json.loads((tmp_path / f"{rec['stem']}.manifest.json").read_text())
     assert manifest["custom_instructions"] == ASK
 
