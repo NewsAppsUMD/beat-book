@@ -28,8 +28,29 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Optional, Protocol
 
+import model_caps
+
 
 RATE_LIMIT_MAX_RETRIES = 8
+
+_UNKNOWN_MODELS_LOGGED: set[str] = set()
+
+
+def _with_trailing_note(messages: list[dict], note: str | None) -> list[dict]:
+    """``messages`` with ``note`` added to the end of the last user message
+    (or as a new user message when the last one isn't the user's)."""
+    if not note:
+        return messages
+    msgs = list(messages)
+    if not msgs or msgs[-1].get("role") != "user":
+        return msgs + [{"role": "user", "content": note}]
+    content = msgs[-1].get("content")
+    if isinstance(content, str):
+        content = f"{content}\n\n{note}" if content else note
+    else:
+        content = list(content or []) + [{"type": "text", "text": note}]
+    msgs[-1] = {**msgs[-1], "content": content}
+    return msgs
 
 
 # ---------------------------------------------------------------------------
@@ -41,6 +62,7 @@ class ChatResponse:
     content: list[dict]
     stop_reason: str
     usage: dict = field(default_factory=dict)
+    model: str = ""          # the model that answered; differs from the one asked after a fallback
 
     @property
     def text(self) -> str:
@@ -71,6 +93,11 @@ class ChatConnectionError(ChatProviderError):
 
 class ChatServerError(ChatProviderError):
     pass
+
+
+class ChatRefusedError(ChatProviderError):
+    """The model's safety checks declined the request. Retrying the same
+    request gets the same answer, so callers stop instead."""
 
 
 # ---------------------------------------------------------------------------
@@ -129,7 +156,6 @@ class AnthropicChatProvider:
     def __init__(self, api_key: str | None = None):
         from anthropic import Anthropic
         from claude_client import (
-            CHAT_MODEL,
             CHAT_TIMEOUT_SECONDS,
             CHAT_MAX_RETRIES,
             ANTHROPIC_SEMAPHORE,
@@ -146,7 +172,7 @@ class AnthropicChatProvider:
         # never exceeds MAX_ANTHROPIC_CONCURRENT.
         self._semaphore = ANTHROPIC_SEMAPHORE
         self.explore_model = "claude-haiku-4-5-20251001"
-        self.agent_model = CHAT_MODEL
+        self.agent_model = model_caps.write_model()
         self.label_model = "claude-haiku-4-5-20251001"
         self.normalize_model = "claude-haiku-4-5-20251001"
 
@@ -200,9 +226,21 @@ class AnthropicChatProvider:
         import anthropic
 
         t0 = time.time()
+        rules = model_caps.caps(model)
+        if not rules.known and model not in _UNKNOWN_MODELS_LOGGED:
+            _UNKNOWN_MODELS_LOGGED.add(model)
+            print(f"[chat.anthropic] {model} is not a model this code knows; "
+                  "sending it the newest models' request rules.", flush=True)
+        forced = bool(tool_choice and tool_choice.get("type") in ("tool", "any"))
+        if forced and not rules.allows_forced_tool:
+            # The newer models reject a forced call: ask for it in words, and
+            # keep its arguments valid with a strict schema.
+            tools, tool_choice, call_line = model_caps.unforce_tool(tools, tool_choice)
+            messages = _with_trailing_note(messages, call_line)
+            forced = False
         kwargs: dict[str, Any] = dict(
             model=model,
-            max_tokens=max_tokens,
+            max_tokens=model_caps.padded_max_tokens(model, max_tokens),
             messages=self._add_cache_breakpoints(messages),
         )
         # The Anthropic API rejects an empty text block, so only attach
@@ -225,9 +263,16 @@ class AnthropicChatProvider:
             kwargs["tools"] = cached_tools
         if tool_choice:
             kwargs["tool_choice"] = tool_choice
-        # Extended thinking is incompatible with a forced tool_choice.
-        if think and not (tool_choice and tool_choice.get("type") == "tool"):
+        # A model that takes an effort level always thinks; effort is how
+        # much. It gets no `thinking` field: adaptive is its default and
+        # "disabled" is an error. An older model thinks only when asked, and
+        # never alongside a forced tool_choice.
+        kwargs.update(model_caps.request_extras(model))
+        if think and not rules.thinks and not forced:
             kwargs["thinking"] = {"type": "adaptive"}
+        # Where the API offers it, a request the model declines is retried on
+        # an older model inside the same call (beta endpoint only).
+        fallback = model_caps.fallback_extras(model)
 
         print(
             f"[chat.anthropic] calling {model}, max_tokens={max_tokens}, "
@@ -242,7 +287,9 @@ class AnthropicChatProvider:
         semaphore_cm = self._semaphore if throttle else contextlib.nullcontext()
         try:
             with semaphore_cm:
-                with self._client.messages.stream(**kwargs) as stream:
+                opened = (self._client.beta.messages.stream(**kwargs, **fallback) if fallback
+                          else self._client.messages.stream(**kwargs))
+                with opened as stream:
                     for _event in stream:
                         pass
                     response = stream.get_final_message()
@@ -265,13 +312,24 @@ class AnthropicChatProvider:
                 raise ChatServerError(str(e)) from e
             raise
 
-        # Normalize ContentBlock objects → plain dicts
+        if response.stop_reason == "refusal":
+            details = getattr(response, "stop_details", None)
+            category = getattr(details, "category", None) or "unspecified"
+            raise ChatRefusedError(
+                f"{getattr(response, 'model', model)} declined this request (safety category: {category}).")
+
+        # Normalize ContentBlock objects → plain dicts. Thinking and fallback
+        # blocks are left out: no caller replays them, and leaving out all of
+        # them is allowed.
         content: list[dict] = []
+        # A strict tool call that never matched its schema is cut off and
+        # must not run.
+        keep_tool_calls = response.stop_reason != "schema_enforcement_failed"
         for block in response.content:
             btype = getattr(block, "type", None)
             if btype == "text":
                 content.append({"type": "text", "text": block.text})
-            elif btype == "tool_use":
+            elif btype == "tool_use" and keep_tool_calls:
                 content.append({
                     "type": "tool_use",
                     "id": block.id,
@@ -301,7 +359,8 @@ class AnthropicChatProvider:
             flush=True,
         )
 
-        return ChatResponse(content=content, stop_reason=response.stop_reason, usage=usage)
+        return ChatResponse(content=content, stop_reason=response.stop_reason, usage=usage,
+                            model=getattr(response, "model", "") or model)
 
 
 # ---------------------------------------------------------------------------

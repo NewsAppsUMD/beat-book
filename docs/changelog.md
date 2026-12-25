@@ -1,5 +1,14 @@
 # Beat Book Builder — Changelog
 
+## Session: December 25, 2026 — Claude Sonnet 5.6
+
+- Claude Sonnet 5.6 now writes the book and does web research, in place of Sonnet 4.6. `ANTHROPIC_WRITE_MODEL` and `ANTHROPIC_RESEARCH_MODEL` choose another model; `claude-opus-5-6` and `claude-sonnet-4-6` are supported. The Haiku 4.5 jobs are unchanged.
+- The 5.6 models always think. `ANTHROPIC_EFFORT` sets how much and defaults to `low`. `ENABLE_THINKING` now applies to Sonnet 4.6 only.
+- `model_caps.py` holds what each model accepts. On the 5.6 models the app sends no `temperature`, no forced tool call (it asks in the prompt and marks the tool strict), adds room for thinking to each output limit, and sends research notes as system messages.
+- A request the model declines is retried on an older model by the API (`ANTHROPIC_REFUSAL_FALLBACK=off` turns this off). A refusal that still stands stops the write, or ends research with the facts accepted so far.
+- If the model spends its whole output budget thinking, the final write is asked again with a larger budget.
+- The build record shows the effort level next to the writing model.
+
 ## Session: October 21, 2026 — Updating a finished book
 
 - A book can now take in new material without a rebuild. The reader has an **Update** menu with two actions: **Add stories** (upload more files or URLs) and **Refresh web research**. See `docs/updating-books.md`.

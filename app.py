@@ -78,6 +78,19 @@ def log_model_settings() -> None:
         chat = get_chat_provider()
         print(f"[startup] chat: {type(chat).__name__} (writing {chat.agent_model}, exploring "
               f"{chat.explore_model}, labels {chat.label_model})", flush=True)
+        if type(chat).__name__ == "AnthropicChatProvider":
+            import model_caps
+            from chat_provider import thinking_enabled
+            level = model_caps.effort_for(chat.agent_model)
+            if level:
+                print(f"[startup] {chat.agent_model} always thinks; effort is {level} "
+                      "(ANTHROPIC_EFFORT). ENABLE_THINKING has no effect on it.", flush=True)
+            elif thinking_enabled():
+                print(f"[startup] ENABLE_THINKING is on for {chat.agent_model}.", flush=True)
+            for name in dict.fromkeys((chat.agent_model, model_caps.research_model())):
+                if model_caps.needs_data_retention(name):
+                    print(f"[startup] NOTE: {name} needs 30-day data retention on the Anthropic "
+                          "account; requests fail under zero data retention.", flush=True)
     except Exception as e:
         print(f"[startup] chat provider not configured: {e}", flush=True)
     try:
@@ -86,8 +99,9 @@ def log_model_settings() -> None:
     except Exception as e:
         print(f"[startup] embeddings not configured: {e}", flush=True)
     try:
-        from research_agent import MODEL as _research_model
-        print(f"[startup] research: anthropic {_research_model}", flush=True)
+        from research_agent import research_provider as _research_provider
+        _rp = _research_provider()
+        print(f"[startup] research: {_rp['provider']} {_rp['model']}", flush=True)
     except Exception:
         pass
     for name in ENV_OVERRIDES:

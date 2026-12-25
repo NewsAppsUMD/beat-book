@@ -46,13 +46,30 @@ ANTHROPIC_API_KEY=sk-ant-...
 # Without it, PDFs use local PyMuPDF + Haiku-vision OCR and URLs use httpx.
 # FIRECRAWL_API_KEY=fc-...
 
-# Optional — extended thinking on Claude Sonnet 4.6 (slower, higher quality).
-# Default: off. Ignored by the ingest normalization step, which forces
-# tool_choice and is incompatible with thinking.
+# Optional — which Claude model writes the book and does web research.
+# Default: claude-sonnet-5-6 for both. claude-opus-5-6 and claude-sonnet-4-6
+# also work. Opus 5.6 needs 30-day data retention on the Anthropic account.
+# ANTHROPIC_WRITE_MODEL=claude-sonnet-5-6
+# ANTHROPIC_RESEARCH_MODEL=claude-sonnet-5-6
+
+# Optional — how hard the 5.6 models think: low (default), medium, high,
+# xhigh or max. They cannot run without thinking; low keeps it short.
+# ANTHROPIC_EFFORT=low
+
+# Optional — extended thinking on Claude Sonnet 4.6 only (slower, higher
+# quality). Default: off. It has no effect on the 5.6 models.
 # ENABLE_THINKING=true
 ```
 
 To use Ollama instead of the hosted APIs, see [Using Ollama](#using-ollama) below.
+
+### Choosing the Claude model
+
+Claude Sonnet 5.6 writes the book and does the web research. Set `ANTHROPIC_WRITE_MODEL` or `ANTHROPIC_RESEARCH_MODEL` in `.env` to use `claude-opus-5-6` or `claude-sonnet-4-6` instead. Exploring, topic labels, story clean-up and OCR stay on Claude Haiku 4.5.
+
+The 5.6 models always think; there is no off switch. `ANTHROPIC_EFFORT` sets how much, and the default is `low`. Thinking is billed as output and counts against each request's output limit, so the app adds room for it on these models. Each book's build record names the model and effort used.
+
+Two other things differ on the 5.6 models. They refuse a forced tool call, so the trimming step and the research summary ask for the call in the prompt and keep the draft, or skip the summary, if it doesn't come. And if the model's safety checks decline a request, the API retries it on an older model in the same call; set `ANTHROPIC_REFUSAL_FALLBACK=off` to see the refusal instead. Opus 5.6 needs 30-day data retention on the Anthropic account.
 
 ### Run
 
@@ -209,7 +226,7 @@ If you don't need OCR, and research is off or on Ollama, you can omit `ANTHROPIC
 
 Web research is optional. The **Web research** toggle on the topic screen turns it off for a book; the browser remembers the choice. With it off, the book comes only from your stories and the writing model, the research step is left out of the "Where your material goes" table, and the build record says research was off. With an Ollama writing model and research off, a build needs no Anthropic key.
 
-The research step (`research_agent.py`, Claude Sonnet 4.6) adds current context from the web, but it cannot edit the beat book. It reads the draft, searches the web, and fetches pages. For each fact it wants to add, it submits the fact with a verbatim quote from a page it fetched. The app then checks each submission (`research_facts.py`):
+The research step (`research_agent.py`, Claude Sonnet 5.6 by default) adds current context from the web, but it cannot edit the beat book. It reads the draft, searches the web, and fetches pages. For each fact it wants to add, it submits the fact with a verbatim quote from a page it fetched. The app then checks each submission (`research_facts.py`):
 
 - The quote must appear on that page. Whitespace, quote marks, dashes, Markdown formatting and stray spaces from page extraction are ignored. A quote may join several verbatim passages from the page, with or without "…", the way a reporter excerpts. Each passage must be at least 20 characters and appear on the page, and the reader shows them joined with "…".
 - Every figure in the fact, such as dollar amounts, counts and percentages, must be in the quote. A date must be in the quote too, or follow from it. "Thursday", "yesterday" or "today" in the quote is counted back from the page's publication date, taken from the URL, a "Published" line or the byline. When a quote names several days, only the one whose nearby words match the fact counts. "As of" the publication date is also allowed, and so is a bare month and year that match the publication month, as in "in August 2026" in a story published August 13. A date that merely appears somewhere on the page is not enough: a Friday story's dateline is not the date of Thursday's vote.
@@ -387,9 +404,9 @@ The writing agent uses Anthropic [tool use](https://docs.claude.com/en/docs/agen
 2. It reads representative stories (favoring `read_stories_in_topic` for coverage) until it meets each selected topic's read target. The targets add up to a budget for the whole book: at least a quarter of the stories (and at least 10), at most 20 full reads, shared across topics by size. The cap keeps the reading within an Ollama model's context window. Scans don't count as reads.
 3. It calls `generate_beat_book` with a complete Markdown document — which is gated until the read targets are met, pushing the agent to actually ground itself in the corpus.
 
-- **Models:** with the Anthropic provider, `claude-sonnet-4-6` writes and `claude-haiku-4-5` explores; with Ollama, `OLLAMA_CHAT_MODEL` does both. The startup log names the models in use.
+- **Models:** with the Anthropic provider, `claude-sonnet-5-6` writes, at low effort, and `claude-haiku-4-5` explores (see [Choosing the Claude model](#choosing-the-claude-model)); with Ollama, `OLLAMA_CHAT_MODEL` does both. The startup log names the models in use.
 - A draft more than 1.4 times its target is trimmed by selection (see [Length](#configuring-ollama-in-env)), and every draft is checked for damage.
-- After the draft, the **research step** (`research_agent.py`, Claude Sonnet 4.6) submits web facts with verbatim quotes; the app checks and inserts them. See [How web research works](#how-web-research-works).
+- After the draft, the **research step** (`research_agent.py`, Claude Sonnet 5.6 by default) submits web facts with verbatim quotes; the app checks and inserts them. See [How web research works](#how-web-research-works).
 - Finally `citation_matcher.py` embeds source passages and beat-book claims (with the configured embedding model) and matches each claim back to its source, and `claim_evidence.py` runs the checks beyond similarity. Together they produce the `<stem>.json` + `<stem>_sources.json` the reader uses. Each claim is labeled: matched to the corpus, added by web research, analysis, a tip, or unsourced with a reason.
 - `jobs.py` writes `<stem>.manifest.json`, the book's build record. See [The Reader](#sourcing-and-transparency).
 - The writing agent only sees stories in the topics the reporter selected. `view_topics`, `read_story` and `search_stories` are all scoped to them.

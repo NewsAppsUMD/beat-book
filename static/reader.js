@@ -638,6 +638,7 @@
     const cites = m.citations || {}, stats = cites.stats || {}, corpus = m.corpus || {};
     const cal = cites.calibration || {};
     const webOff = research.skipped || m.web_research === false;
+    const chatEffort = ((m.providers || {}).chat || {}).effort || '';
     const accepted = research.facts_accepted || [], rejected = research.facts_rejected || [];
     const read = agent.stories_read || [], scanned = agent.stories_scanned_only || [];
     const problems = [...(m.errors || []), ...(m.draft_check && !m.draft_check.ok ? m.draft_check.problems : [])];
@@ -668,7 +669,7 @@
         chips: [btChip(`${fmtNum(read.length)} read in full`), scanned.length ? btChip(`${fmtNum(scanned.length)} skimmed`) : '', btChip(plural(agent.turns || 0, 'turn'))],
         body: btFeed(writerFeed(m, rel)) + btKv([
           ['Explored with', explore.length ? `${escapeHtml(agent.explore_model || '')}${fmtTokens(explore) ? ` <span class="bt-muted">· ${fmtTokens(explore)} tokens</span>` : ''}` : ''],
-          ['Wrote with', write.length ? `${escapeHtml(agent.write_model || '')}${fmtTokens(write) ? ` <span class="bt-muted">· ${fmtTokens(write)} tokens</span>` : ''}` : ''],
+          ['Wrote with', write.length ? `${escapeHtml(agent.write_model || '')}${chatEffort ? ` <span class="bt-muted">· ${escapeHtml(chatEffort)} effort</span>` : ''}${fmtTokens(write) ? ` <span class="bt-muted">· ${fmtTokens(write)} tokens</span>` : ''}` : ''],
           ['Sent', btEgress(m, ['Write the beat book'])],
         ]) + btPrompt('Instructions given to the writing model', agent.write_system_prompt),
       }));

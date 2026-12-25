@@ -36,6 +36,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 from urllib.parse import quote
 
 import book_loader
+import model_caps
 import store
 import update
 from agent import _final_max_tokens, revise_target_words, run_agent
@@ -234,6 +235,21 @@ def _title_from_markdown(md: str) -> Optional[str]:
         if m:
             return m.group(1).strip()
     return None
+
+
+def _chat_effort(chat_provider: Any) -> Optional[str]:
+    """The effort level the writing model runs at, or None if it takes none
+    (an older Claude model, or Ollama)."""
+    if type(chat_provider).__name__ != "AnthropicChatProvider":
+        return None
+    return model_caps.effort_for(getattr(chat_provider, "agent_model", ""))
+
+
+def _research_record() -> dict:
+    record = dict(_research_mod.research_provider())
+    if record.get("provider") == "anthropic":
+        record["effort"] = model_caps.effort_for(record.get("model") or "")
+    return record
 
 
 def _record_stage(manifest: dict, name: str, started: float) -> None:
@@ -502,12 +518,13 @@ async def run_generation(
                 "write_model": getattr(chat_provider, "agent_model", ""),
                 "label_model": getattr(chat_provider, "label_model", ""),
                 "normalize_model": getattr(chat_provider, "normalize_model", ""),
+                "effort": _chat_effort(chat_provider),
             },
             "embeddings": {
                 "provider": get_embed_provider(),
                 "model": getattr(embed_client, "model_name", None) if embed_client else None,
             },
-            "research": (_research_mod.research_provider() if web_research
+            "research": (_research_record() if web_research
                          else {"provider": None, "model": None, "skipped": True}),
         },
         "web_research": web_research,
@@ -825,12 +842,13 @@ async def run_update(
                     "write_model": getattr(chat_provider, "agent_model", ""),
                     "label_model": getattr(chat_provider, "label_model", ""),
                     "normalize_model": getattr(chat_provider, "normalize_model", ""),
+                    "effort": _chat_effort(chat_provider),
                 },
                 "embeddings": {
                     "provider": get_embed_provider(),
                     "model": getattr(embed_client, "model_name", None) or embed_model,
                 },
-                "research": (_research_mod.research_provider() if do_research
+                "research": (_research_record() if do_research
                              else {"provider": None, "model": None, "skipped": True}),
             },
             "web_research": do_research,

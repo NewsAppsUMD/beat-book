@@ -143,6 +143,10 @@ def _run(tmp_path, monkeypatch, script, draft=DRAFT):
             def stream(**kw):
                 sent.append(kw)
                 return _FakeStream(script[min(len(sent) - 1, len(script) - 1)])
+
+        class beta:                 # models with a refusal fallback use the beta endpoint
+            pass
+    Client.beta.messages = Client.messages
     monkeypatch.setattr(ra, "Anthropic", lambda **kw: Client())
     trace = {}
     out = asyncio.run(ra.run_research_agent(tmp_path, "book.md", "key", trace=trace))
@@ -205,7 +209,8 @@ def test_loop_records_summary_when_model_never_finalizes(tmp_path, monkeypatch):
     ]
     out, trace, sent, _ = _run(tmp_path, monkeypatch, script)
     assert out == DRAFT and trace["finalize_turn"] and trace["summary"] == "No gaps found."
-    assert sent[-1]["tool_choice"] == {"type": "tool", "name": ra.FINALIZE_TOOL_NAME}
+    # Sonnet 5.6 refuses a forced call, so it is asked for in words (see test_model_caps).
+    assert sent[-1]["tool_choice"] == {"type": "auto"}
 
 
 def test_repeated_search_blocks_are_counted_once():

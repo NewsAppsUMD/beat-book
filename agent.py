@@ -1,7 +1,7 @@
 """
 agent.py
 --------
-Claude-powered agent (Sonnet 4.6) that has tools to explore stories/
+Claude-powered agent (Sonnet 5.6 by default) that has tools to explore stories/
 topics and produces a beat book without an interview stage.
 """
 
@@ -17,11 +17,13 @@ from chat_provider import (
     ChatResponse,
     ChatRateLimitError,
     ChatConnectionError,
+    ChatRefusedError,
     ChatServerError,
     RATE_LIMIT_MAX_RETRIES,
     retry_pause,
     thinking_enabled,
 )
+from model_caps import MAX_OUTPUT_TOKENS
 
 # ─────────────────────────────────────────────────────────────────────────────
 # MODEL
@@ -945,6 +947,11 @@ async def run_agent(
                     f"(attempt {rl_attempt + 1}/{RATE_LIMIT_MAX_RETRIES})…"
                 )
                 await asyncio.sleep(pause)
+            except ChatRefusedError as e:
+                # The same request would be declined again; don't retry it.
+                trace.setdefault("refusals", []).append(str(e))
+                await on_message(f"⚠️ The model declined to continue: {e}")
+                return None
             except ChatServerError as e:
                 if rl_attempt >= RATE_LIMIT_MAX_RETRIES:
                     raise
@@ -1119,6 +1126,21 @@ async def run_agent(
             while (response.stop_reason == "max_tokens"
                    and continuation_round < MAX_FINAL_CONTINUATIONS):
                 continuation_round += 1
+                if not response.text.strip():
+                    # A model that thinks can spend the whole budget before it
+                    # writes a word. There is nothing to continue: ask again
+                    # with more room.
+                    await on_message(
+                        "The model used its whole output budget before writing. "
+                        f"Asking again with more room (round {continuation_round}/{MAX_FINAL_CONTINUATIONS})…"
+                    )
+                    request_kwargs = dict(request_kwargs, max_tokens=min(
+                        MAX_OUTPUT_TOKENS, request_kwargs["max_tokens"] * 2))
+                    response = await _call_with_retries(request_kwargs)
+                    if response is None:
+                        return
+                    text_parts.append(response.text)
+                    continue
                 await on_message(
                     f"Output hit the token limit — continuing the beat book "
                     f"(round {continuation_round}/{MAX_FINAL_CONTINUATIONS})…"
