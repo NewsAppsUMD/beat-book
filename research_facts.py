@@ -259,11 +259,17 @@ def attribution_for(source_name: str, published: str, url: str, title: str,
                     now: Optional[float] = None, page_text: str = "") -> Tuple[str, str]:
     """The inline attribution the app writes, and the source name it used.
     The model's name is kept only when it matches the page; otherwise the
-    site name from the page title, or the host, is used. A publication date
+    site name from the page title, or the host, is used. A name given
+    with an aside in parentheses is matched, and shown, without the aside. A publication date
     is used only when it looks like one; otherwise the retrieval month is
     shown and labeled as such."""
     name = (source_name or "").strip()
-    if not name or not name_matches_page(name, url, title, page_text):
+    # "LegiStorm (GAO report summary)": the aside describes the page, and
+    # only the name before it has to match. That name is the one shown.
+    core = re.sub(r"\s*\([^)]*\)", " ", name).strip()
+    if core and core != name and name_matches_page(core, url, title, page_text):
+        name = core
+    elif not name or not name_matches_page(name, url, title, page_text):
         name = _site_from_title(title) or (urlparse(url).hostname or "").removeprefix("www.")
     name = re.sub(r"[()]", "", name).strip()[:80]
     pub = (published or "").strip().strip(".")
