@@ -13,6 +13,8 @@ Both run on the same queue as new builds, one job at a time.
 
 ## What stays the same
 
+**The book's custom instructions still apply.** If the book was built with custom instructions, both kinds of update follow them. They guide what is added; they never permit changing what is already there.
+
 **The book only grows.** Every claim and every heading in the current book must be in the updated one, and the update is refused if any is missing. A claim here is a sentence of six words or more, a list item or a table row. Shorter sentences and the order of the text are not checked. The title is kept however the model words it.
 
 Adding attribution to a sentence does not count as changing it. Rewording does.

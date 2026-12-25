@@ -84,6 +84,7 @@ class BookJob:
     selected_topics: List[str] = field(default_factory=list)
     style: str = "narrative"
     target_words: int = 2000
+    custom_instructions: str = ""            # the reporter's own direction, already cleaned
     embed_model: Optional[str] = None
     web_research: bool = True
     # "build" makes a new book. "stories" and "research" update an existing
@@ -256,6 +257,13 @@ def _record_stage(manifest: dict, name: str, started: float) -> None:
     manifest["stages"][name] = {"started_at": started, "seconds": round(time.time() - started, 1)}
 
 
+def _with_instructions(text: str) -> dict:
+    """The keyword for a step that takes the reporter's instructions, or
+    nothing when there are none, so a book without them makes the same
+    calls it always did."""
+    return {"instructions": text} if text else {}
+
+
 async def _run_research_step(
     *,
     markdown: str,
@@ -268,6 +276,7 @@ async def _run_research_step(
     web_research: bool = True,
     prior_facts: Optional[List[dict]] = None,
     refresh: bool = False,
+    instructions: str = "",
 ) -> str:
     """Run the research agent on ``markdown`` and return the revised book, or
     ``markdown`` unchanged when research is off or fails. Records the
@@ -297,6 +306,7 @@ async def _run_research_step(
             extra["prior_facts"] = prior_facts
         if refresh:
             extra["refresh"] = True
+        extra.update(_with_instructions(instructions))
         try:
             research_result = await run_research_agent(
                 sandbox_dir=sandbox_dir,
@@ -472,6 +482,7 @@ async def run_generation(
     target_words: int = 2000,
     chat_provider: Optional[ChatProvider] = None,
     web_research: bool = True,
+    custom_instructions: str = "",
 ) -> None:
     """Run one beat book end to end. Never raises — terminal state is recorded
     in the store and emitted as a ``beat_book`` or ``error`` event."""
@@ -510,6 +521,7 @@ async def run_generation(
         "started_at": t_start,
         "style": style,
         "target_words": target_words,
+        "custom_instructions": custom_instructions,
         "selected_topics": list(selected_topics),
         "providers": {
             "chat": {
@@ -593,7 +605,8 @@ async def run_generation(
             await emit({"type": "message", "text": f"The draft is {len(markdown.split()):,} words "
                         f"against a target of {target_words:,}. Asking the model to trim it…"})
             trimmed, trim_record = await loop.run_in_executor(
-                None, trim_draft, markdown, target_words, chat_provider, _final_max_tokens(target_words))
+                None, lambda: trim_draft(markdown, target_words, chat_provider,
+                                         _final_max_tokens(target_words), **_with_instructions(custom_instructions)))
             if trim_record.get("used"):
                 (OUTPUT_DIR / f"{stem}.untrimmed.md").write_text(markdown, encoding="utf-8")
                 trim_record["changes"] = _draft_diff(markdown, trimmed)
@@ -609,7 +622,7 @@ async def run_generation(
         revised_markdown = await _run_research_step(
             markdown=markdown, filename=filename, sandbox_dir=sandbox_dir,
             anthropic_key=anthropic_key, emit=emit, research_trace=research_trace,
-            manifest=manifest, web_research=web_research)
+            manifest=manifest, web_research=web_research, instructions=custom_instructions)
         if web_research:
             _stage("research", t_research)
 
@@ -681,6 +694,7 @@ async def run_generation(
             style=style,
             target_words=target_words,
             trace=agent_trace,
+            **_with_instructions(custom_instructions),
         )
     except Exception as e:
         traceback.print_exc()
@@ -770,6 +784,8 @@ async def run_update(
     stem = book["stem"]
     filename = f"{stem}.md"
     adding = kind == "stories"
+    # What the reporter asked for when the book was built still applies.
+    instructions = str(book.get("custom_instructions") or "")
     loop = asyncio.get_event_loop()
     sandbox_dir = SANDBOX_ROOT / book_id
 
@@ -834,6 +850,7 @@ async def run_update(
             "started_at": t_start,
             "style": book.get("style", "narrative"),
             "target_words": revise_target_words(len(current_md.split())),
+            "custom_instructions": instructions,
             "selected_topics": list(book.get("selected_topics") or []),
             "providers": {
                 "chat": {
@@ -926,6 +943,7 @@ async def run_update(
                 trace=agent_trace,
                 existing_book=current_md,
                 check_preserved=checker,
+                **_with_instructions(instructions),
             )
             _record_stage(manifest, "write", t_agent)
             if not captured:
@@ -954,7 +972,7 @@ async def run_update(
             markdown=revised_md, filename=filename, sandbox_dir=sandbox_dir,
             anthropic_key=anthropic_key, emit=emit, research_trace=research_trace,
             manifest=manifest, web_research=do_research, prior_facts=prior_facts,
-            refresh=kind == "research")
+            refresh=kind == "research", instructions=instructions)
         if do_research:
             _record_stage(manifest, "research", t_research)
         # A run that died early may not have recorded the facts it was given;
@@ -1119,6 +1137,7 @@ async def generation_worker(job_queue: asyncio.Queue, book_jobs: dict) -> None:
                     emit, anthropic_key, embed_clt,
                     style=job.style,
                     target_words=job.target_words,
+                    custom_instructions=job.custom_instructions,
                     chat_provider=chat_pvd,
                     web_research=job.web_research,
                 )

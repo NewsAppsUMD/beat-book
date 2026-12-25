@@ -650,9 +650,12 @@
     list.push(btStage({
       hue: 'neutral', icon: 'inbox', title: 'Stories and settings', sub: 'Before the build started',
       chips: [btChip(plural(corpus.num_stories || 0, 'story', 'stories')), btChip(escapeHtml(m.style || '')),
-              btChip(`about ${fmtNum(m.target_words)} words`), btChip(webOff ? (m.update ? 'No web research in this update' : 'Web research off') : 'Web research on')],
+              btChip(`about ${fmtNum(m.target_words)} words`), btChip(webOff ? (m.update ? 'No web research in this update' : 'Web research off') : 'Web research on'),
+              m.custom_instructions ? btChip('Custom instructions') : ''],
       body: btKv([
         ['Topics', escapeHtml((m.selected_topics || []).join(', '))],
+        ['Custom instructions', m.custom_instructions
+          ? `<span class="bt-instructions">${escapeHtml(m.custom_instructions)}</span>${m.update ? ' <span class="muted">(given when the book was built)</span>' : ''}` : ''],
         ['Stories in those topics', agent.stories_in_scope != null ? fmtNum(agent.stories_in_scope) : ''],
         ['Sent', btEgress(m, ['Parse PDFs and URLs', 'Read scanned PDFs', 'Find stories in documents', 'Group stories into topics', 'Name the topics'])],
         ['Note', (m.settings_from_shell || []).length ? `These settings came from the shell that started the server, not .env: ${m.settings_from_shell.map(escapeHtml).join(', ')}` : ''],

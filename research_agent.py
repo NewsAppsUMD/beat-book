@@ -40,6 +40,7 @@ import os
 
 from anthropic import Anthropic
 
+import custom_instructions
 import model_caps
 
 from page_fetcher import MAX_SHOWN_CHARS, PageFetcher
@@ -927,6 +928,7 @@ async def run_research_agent(
     trace: Optional[Dict[str, Any]] = None,
     prior_facts: Optional[List[Dict[str, Any]]] = None,
     refresh: bool = False,
+    instructions: str = "",
 ) -> str:
     """Research the draft in `sandbox_dir/markdown_filename` and return the
     beat book with verified facts inserted. The revised book is also written
@@ -972,6 +974,8 @@ async def run_research_agent(
         max_searches=WEB_SEARCH_MAX_USES, max_fetches=WEB_FETCH_MAX_USES)
     if refresh:
         system_prompt += REFRESH_NOTE
+    # The reporter's own direction for the book steers which gaps matter.
+    system_prompt += custom_instructions.for_research(instructions)
     if choice["search"] is None:
         system_prompt += (
             "\n\n# No web search in this run\n\nWeb search isn't available, so work from "

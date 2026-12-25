@@ -19,6 +19,7 @@ that went with it. Research and citation matching run on the result.
 
 from __future__ import annotations
 
+import custom_instructions
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -64,7 +65,7 @@ their budget. Don't remove every unit of a section.
 Call remove_units with the numbers, least important first. List a few more \
 than you think you need; the app stops removing once enough is cut.
 
-{units}"""
+{instructions}{units}"""
 
 _LIST_ITEM = re.compile(r"^(?:[-*+]|\d+[.)])\s+")
 
@@ -205,8 +206,10 @@ def _parse_selection(resp: Any) -> Optional[List[int]]:
 
 
 def trim_draft(markdown: str, target_words: int, provider: Any,
-               max_tokens: int) -> Tuple[str, Dict[str, Any]]:
-    """Return (the draft to use, a record for the build manifest)."""
+               max_tokens: int, instructions: str = "") -> Tuple[str, Dict[str, Any]]:
+    """Return (the draft to use, a record for the build manifest).
+    ``instructions`` is the reporter's own direction for the book: units
+    that serve it are the last to go."""
     before = _words(markdown)
     record: Dict[str, Any] = {"words_before": before, "target_words": target_words,
                               "trigger": TRIM_TRIGGER, "used": False, "method": "selection"}
@@ -222,7 +225,8 @@ def trim_draft(markdown: str, target_words: int, provider: Any,
     record["model"] = getattr(provider, "write_model", "") or getattr(provider, "agent_model", "")
     budgets = "; ".join(f"{name} about {words:,}" for name, words in section_budgets(target_words))
     prompt = _SELECT_PROMPT.format(words=before, target=target_words, cut=before - target_words,
-                                   budgets=budgets, units=units_text)
+                                   budgets=budgets, units=units_text,
+                                   instructions=custom_instructions.for_trimming(instructions))
     try:
         resp = provider.create(model=record["model"], system="",
                                messages=[{"role": "user", "content": prompt}],

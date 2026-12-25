@@ -462,6 +462,22 @@ a:hover { text-decoration: underline; }
 }
 
 /* Web research on/off (topic screen) */
+.optional-label { font-weight: 400; text-transform: none; letter-spacing: 0; color: var(--text-faint); }
+.custom-instructions-input {
+  display: block; width: 100%; box-sizing: border-box;
+  font-family: var(--sans); font-size: 0.9rem; line-height: 1.5;
+  padding: 0.7rem 0.9rem; resize: vertical; min-height: 4.5rem;
+  border: 1.5px solid var(--border); border-radius: var(--radius);
+  background: var(--surface); color: var(--text);
+  transition: border-color 0.15s;
+}
+.custom-instructions-input::placeholder { color: var(--text-faint); }
+.custom-instructions-input:hover { border-color: var(--border-strong); }
+.custom-instructions-input:focus-visible { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 1px; }
+.custom-instructions-help { margin: 0.4rem 0 0; font-size: 0.8rem; line-height: 1.4; color: var(--text-muted); }
+.custom-instructions-count { color: var(--text); font-weight: 600; }
+.bt-instructions { white-space: pre-wrap; }
+
 .research-toggle {
   display: flex;
   align-items: flex-start;

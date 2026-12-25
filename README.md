@@ -409,6 +409,7 @@ The writing agent uses Anthropic [tool use](https://docs.claude.com/en/docs/agen
 - After the draft, the **research step** (`research_agent.py`, Claude Sonnet 5.6 by default) submits web facts with verbatim quotes; the app checks and inserts them. See [How web research works](#how-web-research-works).
 - Finally `citation_matcher.py` embeds source passages and beat-book claims (with the configured embedding model) and matches each claim back to its source, and `claim_evidence.py` runs the checks beyond similarity. Together they produce the `<stem>.json` + `<stem>_sources.json` the reader uses. Each claim is labeled: matched to the corpus, added by web research, analysis, a tip, or unsourced with a reason.
 - `jobs.py` writes `<stem>.manifest.json`, the book's build record. See [The Reader](#sourcing-and-transparency).
+- **Custom instructions.** The topic screen has an optional box for the reporter's own direction, up to 2,000 characters: what the material is ("these are audit reports, not news stories") or what the book should be ("an evaluation of gaps in this coverage"). The writing agent gets it while exploring and writing, and it takes precedence over the default structure, length and style. Trimming is told to cut what serves it last, and web research uses it to decide which gaps matter. It is kept on the book's record, so **Add stories** and **Refresh web research** follow it too. It cannot change where facts come from: the citation checks, the quote checks on web facts and the rule that an update keeps existing text all still apply. "How this book was made" shows the text. See `custom_instructions.py`.
 - The writing agent only sees stories in the topics the reporter selected. `view_topics`, `read_story` and `search_stories` are all scoped to them.
 
 ---
@@ -485,6 +486,7 @@ beat-book/
 ├── claim_evidence.py       # Checks beyond similarity: anchors, near matches, outcomes, contradictions, unsourced reasons
 ├── draft_check.py          # Flags damaged drafts
 ├── trim.py                 # Trims drafts far over length by removing whole units
+├── custom_instructions.py  # The reporter's own direction for a book, and how each step is told
 ├── chat_provider.py        # Anthropic and Ollama chat providers behind one interface
 ├── embed_client.py         # OpenAI and Ollama embedding clients
 ├── embed_cache.py          # Disk cache for embeddings, keyed by model and text
