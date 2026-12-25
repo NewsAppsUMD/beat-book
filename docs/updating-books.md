@@ -30,7 +30,7 @@ If the writing agent's first revision drops something, it is shown the missing s
 
 Before an update replaces a book's files, the old files are copied to `output/versions/<stem>/v<n>/`. The library record's `version` is the number of the files now live (1 for a book that was never updated), and `versions` lists the earlier ones.
 
-After an update the reader shows a **Version N** notice under the title. Opening it lists the stories added, the skipped duplicates, the new text, and links to the earlier versions' Markdown. The book also shows as unread again in the sidebar.
+After an update the reader shows a **Version N** notice under the title. The passages the update added are highlighted in green in the text, with a count under the notice. **Hide highlighting** turns the color off, and **Go to the next one** steps through them in order. The reader works this out from the update's diff: a passage is new when it is in a line the update added and in none it replaced. Opening it lists the stories added, the skipped duplicates, the new text, and links to the earlier versions' Markdown. The book also shows as unread again in the sidebar.
 
 `GET /books/{id}/versions` lists them, and `GET /books/{id}/versions/{n}/files/{kind}` serves a saved file, using the same file names as `/books/{id}/files/{kind}`.
 

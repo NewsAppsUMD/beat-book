@@ -13,6 +13,7 @@
 - Citations name the publisher more often. The model's source name is kept when it appears at the start or end of the page, or when its initials are part of the host (`dls.maryland.gov`), not only when the title or host spells it out. The fallback reads HTML entities in titles and skips a title part that names the page ("2027 Session"). The build record keeps the name the model gave.
 - Fixed: updating a book built with Ollama embeddings failed with "The embedding provider isn't available". The build record stores the model as `ollama/<model>`, and the update passed that name to Ollama, which returned 404.
 - Fixed: the reader's Update button could stay hidden because the update feature changed the scripts without raising their version numbers in `index.html`.
+- The reader highlights what the last update added, with a count, a switch to hide the color and a button that steps through the new passages. It reads the update's diff, so it works on books updated before this change.
 - Research gets 12 searches and 12 page fetches per run, up from 6 and 8, and the prompt states both limits. Sonnet 5.6 batches searches and used all six in its first two turns.
 
 ## Session: October 21, 2026 — Updating a finished book
