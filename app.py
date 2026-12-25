@@ -121,6 +121,7 @@ from embed_client import (
 from chat_provider import ChatProvider, get_chat_provider
 from egress import egress_summary
 import custom_instructions
+import source_groups
 import store
 from jobs import UPDATE_KINDS, BookJob, generation_worker
 
@@ -144,6 +145,9 @@ async def lifespan(app: FastAPI):
     adopted = store.adopt_orphan_files()
     if adopted:
         print(f"[startup] adopted {adopted} pre-existing beat book(s) into library", flush=True)
+    grouped = store.backfill_source_groups()
+    if grouped:
+        print(f"[startup] grouped {grouped} book(s) by the stories they were built from", flush=True)
     log_model_settings()
     flagged = _check_existing_books()
     if flagged:
@@ -828,6 +832,7 @@ class CreateBookRequest(BaseModel):
     length: str = "standard"        # brief | standard | indepth (see LENGTH_PRESETS)
     web_research: bool = True       # add checked facts from the web (Claude)
     custom_instructions: str = ""   # the reporter's own direction for the book (see custom_instructions.py)
+    folder_id: Optional[str] = None  # file the book here; None files it with earlier builds of these stories
 
 
 class UpdateBookRequest(BaseModel):
@@ -838,6 +843,11 @@ class UpdateBookRequest(BaseModel):
 class PatchBookRequest(BaseModel):
     title: Optional[str] = None
     opened: Optional[bool] = None
+    folder_id: Optional[str] = None   # send null to unfile; leave out to keep
+
+
+class FolderRequest(BaseModel):
+    name: str = ""
 
 
 @app.get("/books")
@@ -988,6 +998,8 @@ async def create_book_endpoint(body: CreateBookRequest):
         selected_topics=selected,
         style=style,
         custom_instructions=instructions,
+        source_keys=source_groups.fingerprint(pr.stories),
+        folder_id=body.folder_id,
     )
 
     job = BookJob(book_id=rec["id"], pipeline_result=pr, selected_topics=selected, style=style,
@@ -1047,7 +1059,47 @@ async def patch_book_endpoint(book_id: str, body: PatchBookRequest):
         store.update_book(book_id, title=body.title.strip() or rec["title"])
     if body.opened:
         store.mark_opened(book_id)
+    if "folder_id" in body.model_fields_set:
+        try:
+            store.move_book(book_id, body.folder_id)
+        except store.FolderError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
     return JSONResponse(store.get_book(book_id))
+
+
+# ── Folders ──────────────────────────────────────────────────────────────────
+
+@app.get("/folders")
+async def list_folders_endpoint():
+    return JSONResponse(store.list_folders())
+
+
+@app.post("/folders")
+async def create_folder_endpoint(body: FolderRequest):
+    try:
+        return JSONResponse(store.create_folder(body.name))
+    except store.FolderError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+
+@app.patch("/folders/{folder_id}")
+async def rename_folder_endpoint(folder_id: str, body: FolderRequest):
+    try:
+        folder = store.rename_folder(folder_id, body.name)
+    except store.FolderError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    if folder is None:
+        return JSONResponse({"error": "Folder not found."}, status_code=404)
+    return JSONResponse(folder)
+
+
+@app.delete("/folders/{folder_id}")
+async def delete_folder_endpoint(folder_id: str):
+    """Remove a folder. Its books are kept and become unfiled."""
+    moved = store.delete_folder(folder_id)
+    if moved is None:
+        return JSONResponse({"error": "Folder not found."}, status_code=404)
+    return JSONResponse({"ok": True, "books_unfiled": moved})
 
 
 @app.delete("/books/{book_id}")

@@ -1,5 +1,13 @@
 # Beat Book Builder — Changelog
 
+## Session: December 25, 2026 — Folders and stacks
+
+- The library can be organized into folders, one level deep. Addresses issue 11. A book's menu has "Move to folder…"; deleting a folder returns its books to Unfiled.
+- Books built from the same stories, in the same folder, show as one stack with a count. Each build in an open stack shows its model, style and web research setting.
+- A book's group is decided when it is created, from a fingerprint of its stories, and kept through later updates. Existing books are grouped at startup.
+- A new build is filed with earlier builds of the same stories when they share a folder. The topic screen offers a folder choice once a folder exists.
+- No file moves: folders and groups are fields on the book's record.
+
 ## Session: December 25, 2026 — Custom instructions
 
 - The topic screen has an optional **Custom instructions** box, up to 2,000 characters. A reporter can say what the material is or what the book should focus on. Addresses issue 6 and replaces the June pull request for it, which no longer merged.

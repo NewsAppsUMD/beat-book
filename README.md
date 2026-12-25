@@ -369,6 +369,18 @@ A beat book is a durable, listable thing — not a transient tab session. Two sm
 
 A JSON file at `output/library.json`, guarded by a lock and written atomically, with one record per book: `{id, title, stem, style, target_words, web_research, status, warning, created_at, updated_at, error, num_stories, num_topics, selected_topics, opened_at}`. The **stem** (e.g. `city_budget_beat_book`) is the unique filename base for that book's output files; collisions are resolved with a numeric suffix at creation time, so two corpora topping the same topic never overwrite each other. Status flows **`queued` → `generating` → `ready` | `failed`**. On startup, any record left `queued`/`generating` by a crash is marked `failed` (its in-memory state is gone).
 
+### Organizing the library
+
+**Folders.** The sidebar's **+ Folder** button makes a folder, and a book's ⋯ menu has **Move to folder…**. Folders are one level deep and are kept in `output/folders.json`; a book records only a `folder_id`, so no file moves and versions, updates and downloads are unaffected. Deleting a folder returns its books to **Unfiled**. It never deletes a book.
+
+**Stacks.** Two or more books in the same folder that were built from the same stories show as one stack with a count. Opening it lists each build with its model, style and web research setting. `source_groups.py` decides what "the same stories" means: each story gets a key from its title and text, and a new book joins a group when at least 80% of its stories match the stories the group was founded on. The group is stored on the book when it is created and not recomputed, so **Add stories** leaves a book in its stack. Books made before this are grouped at startup from their saved `_sources.json`.
+
+**New books.** If earlier builds of the same stories all sit in one folder, a new build is filed there. Once a folder exists, the topic screen offers a folder choice that overrides this.
+
+A limit: PDFs and web pages pass through a model at ingest, so two uploads of the same file can differ in text and land in separate stacks.
+
+Endpoints: `GET /folders`, `POST /folders`, `PATCH /folders/{id}` (rename), `DELETE /folders/{id}`; `PATCH /books/{id}` takes `folder_id`, or `null` to unfile.
+
 ### `jobs.py` — the generation queue
 
 `POST /books` creates a record and enqueues a `BookJob` carrying the corpus and selected topics. A **single background worker** runs one book at a time (so concurrency stays within Anthropic's limits) via `run_generation(...)`, which drives the agent + research + citation pipeline through an `emit(event)` callback. `emit` appends every event to a per-job buffer **and** broadcasts to subscribers, so `WS /ws/books/{id}` can send a connecting tab a status snapshot, replay the buffered events, then stream live ones — with no gap or duplicate, and full re-attach after a refresh. If the job already finished, the socket synthesizes the terminal event from the durable `library.json` record.
@@ -476,6 +488,7 @@ beat-book/
 ├── ingest.py               # Multi-format extraction + LLM normalization
 ├── pipeline.py             # NLP pipeline — embedding, UMAP, HDBSCAN, LLM labeling
 ├── store.py                # Library index (output/library.json) — CRUD + unique stems
+├── source_groups.py        # Which books were built from the same stories
 ├── jobs.py                 # Background generation queue — BookJob, run_generation, worker
 ├── agent.py                # Writing agent — tool definitions, system prompt, agent loop
 ├── research_agent.py       # Research step: search, fetch, submit quoted facts

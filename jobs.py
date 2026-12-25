@@ -644,7 +644,8 @@ async def run_generation(
         def _finish_ready():
             """Mark ready + emit the terminal beat_book event (shared by the
             success and citation-skipped/failed-but-markdown-exists paths)."""
-            store.update_book(book_id, status="ready", title=final_title)
+            store.update_book(book_id, status="ready", title=final_title,
+                              write_model=str(getattr(chat_provider, "agent_model", "") or ""))
 
         async def _emit_beat_book():
             await emit({
