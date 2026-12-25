@@ -337,6 +337,7 @@ def install_dry_run() -> Any:
                             B(type="tool_use", id="fin", name=ra.FINALIZE_TOOL_NAME, input={"summary": "Added the budget vote."})])
                     return Stream(m)
             self.messages = Messages()
+            self.beta = type("Beta", (), {"messages": self.messages})()   # the refusal-fallback endpoint
     ra.Anthropic = Client
     return ScriptedWriter()
 

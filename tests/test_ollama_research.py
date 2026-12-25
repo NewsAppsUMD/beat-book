@@ -114,7 +114,7 @@ def test_without_a_search_key_research_runs_without_search(tmp_path, monkeypatch
 def test_anthropic_stays_the_default(monkeypatch):
     import research_agent as ra
     monkeypatch.delenv("RESEARCH_PROVIDER", raising=False)
-    assert ra.research_provider() == {"provider": "anthropic", "model": ra.MODEL, "search": "anthropic"}
+    assert ra.research_provider() == {"provider": "anthropic", "model": ra.model_caps.research_model(), "search": "anthropic"}
     assert ra.build_tools()[0]["type"] == "web_search_20260209"
 
 

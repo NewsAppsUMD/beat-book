@@ -40,6 +40,8 @@ import os
 
 from anthropic import Anthropic
 
+import model_caps
+
 from page_fetcher import MAX_SHOWN_CHARS, PageFetcher
 from web_search import SearchError, ollama_search_available, ollama_web_search
 from research_facts import (
@@ -51,6 +53,7 @@ from research_facts import (
     key_words,
     locate_quote,
     placement_note,
+    related_line,
     sections,
     subsections,
 )
@@ -59,9 +62,8 @@ from research_facts import (
 # CONFIG
 # ─────────────────────────────────────────────────────────────────────────────
 
-MODEL = "claude-sonnet-4-6"
-
-# Which model runs research: "anthropic" (default, MODEL above) or "ollama".
+# Which model runs research: "anthropic" (default; the model is
+# ANTHROPIC_RESEARCH_MODEL, else the writing model) or "ollama".
 # With "ollama", the model is RESEARCH_OLLAMA_MODEL, else OLLAMA_CHAT_MODEL,
 # served from RESEARCH_OLLAMA_HOST, else OLLAMA_CHAT_HOST; search goes through Ollama's search service
 # and needs OLLAMA_API_KEY. The quote checks are the same either way.
@@ -82,15 +84,15 @@ def research_provider() -> Dict[str, Any]:
                 or "https://ollama.com").strip()
         return {"provider": "ollama", "model": model, "host": host,
                 "search": "ollama" if ollama_search_available() else None}
-    return {"provider": "anthropic", "model": MODEL, "search": "anthropic"}
+    return {"provider": "anthropic", "model": model_caps.research_model(), "search": "anthropic"}
 MAX_TOKENS_PER_TURN = 16000
 # Turns are cheap (the prefix is cached). Searches and fetches have caps.
 MAX_TURNS = 10
 # How many turns before the ceiling the model is told to stop researching.
 WRAP_UP_TURNS_LEFT = 2
-WEB_SEARCH_MAX_USES = 6
+WEB_SEARCH_MAX_USES = 12
 # Network fetches per run. Repeats and cached pages don't count.
-WEB_FETCH_MAX_USES = 8
+WEB_FETCH_MAX_USES = 12
 # A fact from a page already quoted repeats an accepted one when this share
 # of the shorter fact's key words is in the other.
 DUPLICATE_OVERLAP = 0.7
@@ -241,10 +243,12 @@ def _build_tools(provider: str) -> List[Dict[str, Any]]:
                         "The exact heading of the section or subsection it belongs in, "
                         "from the lists in the first message.")},
                     "after_line": {"type": "string", "description": (
-                        "Optional. The first words (at least 12 characters) of the existing "
-                        "paragraph or bullet the fact adds to, copied exactly. The fact is "
-                        "placed right after it: under a bullet as a sub-bullet, after a "
-                        "paragraph as a new paragraph. Leave empty to add at the end of the section.")},
+                        "The first words (at least 12 characters) of the existing paragraph "
+                        "or bullet the fact adds to, copied exactly. The fact is placed right "
+                        "after it: under a bullet as a sub-bullet, after a paragraph as a new "
+                        "paragraph. Leave empty only when no line in the section is about the "
+                        "same person, body, law or event; the fact then goes at the end of the "
+                        "section, after whatever happens to be last there.")},
                 },
                 "required": ["fact", "quote", "url", "source_name", "section"],
             },
@@ -444,8 +448,12 @@ For each fact:
 - `url`, `source_name`, `published`: the page, who published it, and its \
   date if the page gives one.
 - `section` and `after_line`: where it belongs. Use an exact section heading \
-  from the list in the first message. To add detail about an existing \
-  person, bullet or paragraph, set `after_line` to its first words.
+  from the list in the first message. Set `after_line` to the first words of \
+  the line the fact updates or adds to: the bullet for that person or body, \
+  or the paragraph on that law, vote or event. A fact with no `after_line` \
+  lands at the end of the section, which is often the tail of an unrelated \
+  list. Choose the section whose existing lines are about the same thing: \
+  an election result goes with the election coverage, not the source list.
 
 If a fact is rejected, the reason says what to fix. Fix it and resubmit, or \
 drop it. Plain, factual register: no dramatic framing. Do not add a fact \
@@ -461,7 +469,12 @@ match the beat's geography and skip the rest.
 # Workflow
 
 1. Read the beat book and list the gaps (to yourself; don't narrate).
-2. Search and fetch. Batch several searches or fetches in one turn when you can.
+2. Search and fetch. Batch several searches or fetches in one turn when you can. \
+   A run allows {max_searches} searches and {max_fetches} page fetches, and \
+   nothing tells you how many are left, so keep count. Start with the gaps \
+   that matter most to a reporter, and hold back a few searches for \
+   follow-ups: a search that finds nothing usable, or a fact that needs a \
+   better source.
 3. Submit facts as soon as you have their quotes. Several `submit_fact` \
    calls can go in one turn.
 4. Call `finalize_research` when done. {max_turns} turns is a ceiling, not a target.
@@ -563,7 +576,10 @@ def _stream_request(client: Anthropic, request_kwargs: Dict[str, Any]):
     message_start / message_delta events, not the final Message, so the
     events are walked to capture it."""
     streamed_container_id: Optional[str] = None
-    with client.messages.stream(**request_kwargs) as stream:
+    # The refusal fallback fields are only accepted on the beta endpoint.
+    opened = (client.beta.messages.stream(**request_kwargs) if "fallbacks" in request_kwargs
+              else client.messages.stream(**request_kwargs))
+    with opened as stream:
         for event in stream:
             etype = getattr(event, "type", None)
             if etype == "message_start":
@@ -599,21 +615,32 @@ class _AnthropicBackend:
 
     def __init__(self, api_key: str):
         self.client = Anthropic(api_key=api_key, timeout=600.0)
-        self.model = MODEL
+        self.model = model_caps.research_model()
+        self.caps = model_caps.caps(self.model)
+        # Where the model takes them, notes go in as system messages: a reply
+        # to its tool calls may hold tool results and nothing else.
+        self.system_notes = self.caps.system_messages
         # Server-side web search runs in an Anthropic-managed container; once
         # one is allocated its id must be sent on every later request.
         self.container_id: Optional[str] = None
 
     async def ask(self, system_prompt: str, tools: List[Dict[str, Any]], messages: List[Dict[str, Any]],
                   max_tokens: int, tool_choice: Optional[Dict[str, Any]] = None):
+        if tool_choice and not self.caps.allows_forced_tool:
+            # A forced call is refused by this model: ask for it in words.
+            tools, tool_choice, line = model_caps.unforce_tool(tools, tool_choice)
+            messages = _with_call_line(messages, line)
         kw: Dict[str, Any] = {
             "model": self.model,
-            "max_tokens": max_tokens,
+            "max_tokens": model_caps.padded_max_tokens(self.model, max_tokens),
             "system": [{"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}],
             "tools": tools,
             "messages": _add_cache_breakpoints(messages),
-            "temperature": 0.2,
         }
+        if self.caps.allows_sampling:
+            kw["temperature"] = 0.2
+        kw.update(model_caps.request_extras(self.model))
+        kw.update(model_caps.fallback_extras(self.model))
         if tool_choice:
             kw["tool_choice"] = tool_choice
         if self.container_id is not None:
@@ -629,6 +656,7 @@ class _AnthropicBackend:
 class _OllamaBackend:
     provider = "ollama"
     ATTEMPTS = 3
+    system_notes = False
 
     def __init__(self, model: str, host: Optional[str] = None):
         from chat_provider import OllamaChatProvider
@@ -701,12 +729,30 @@ def _wrap_up_note(turns_left: int) -> str:
             "then call `finalize_research`.")
 
 
-def _append_user_note(messages: List[Dict[str, Any]], note: str) -> bool:
-    """Add a text note to the trailing user message (usually tool results).
-    Returns False when the last message is not from the user, e.g. after a
-    pause_turn, where the transcript must be re-sent unchanged."""
+def _with_call_line(messages: List[Dict[str, Any]], line: Optional[str]) -> List[Dict[str, Any]]:
+    """A copy of ``messages`` ending with ``line``: joined to a trailing
+    system note, which must stay the last message, else added to the last user
+    message."""
+    if not line:
+        return messages
+    msgs = list(messages)
+    if msgs and msgs[-1].get("role") == "system":
+        msgs[-1] = {**msgs[-1], "content": f"{msgs[-1]['content']} {line}"}
+    elif not _append_user_note(msgs, line):
+        msgs.append({"role": "user", "content": line})
+    return msgs
+
+
+def _append_user_note(messages: List[Dict[str, Any]], note: str, as_system: bool = False) -> bool:
+    """Add a text note to the trailing user message (usually tool results),
+    or after it as a system message when ``as_system``. Returns False when
+    the last message is not from the user, e.g. after a pause_turn, where the
+    transcript must be re-sent unchanged."""
     if not messages or messages[-1].get("role") != "user":
         return False
+    if as_system:
+        messages.append({"role": "system", "content": note})
+        return True
     content = messages[-1]["content"]
     content = [{"type": "text", "text": content}] if isinstance(content, str) else list(content)
     content.append({"type": "text", "text": note})
@@ -835,22 +881,31 @@ class FactDesk:
                               "fact doesn't already say, or move on.")
         attribution, name = attribution_for(str(inp.get("source_name") or ""),
                                             str(inp.get("published") or ""),
-                                            page.get("final_url") or url, page.get("title", ""))
+                                            page.get("final_url") or url, page.get("title", ""),
+                                            page_text=page["text"])
         parts, _ = locate_quote(quote, page["text"])
         record = {
             "id": self.first_id + len(self.accepted),
             "fact": fact, "quote": quote, "quote_parts": parts or [quote], "url": url,
             "sentences": pointed if pointed is not None else None,
             "final_url": page.get("final_url") or url, "title": page.get("title", ""),
-            "source_name": name, "attribution": attribution,
+            "source_name": name, "source_name_given": str(inp.get("source_name") or "").strip(),
+            "attribution": attribution,
             "section": section, "after_line": after_line,
             "text": _fact_text(fact, attribution),
         }
         self.accepted.append(record)
         self.trace["facts_accepted"].append(record)
         note = placement_note(self.draft, section, after_line)
-        if note:
-            record["after_line"] = ""
+        if note or not after_line:
+            # No line named, or none matched: put it with the line it is
+            # plainly about, if one stands out, before settling for the end.
+            record["after_line"] = related_line(self.draft, section, fact)
+            if record["after_line"]:
+                record["placed_by"] = "related_line"
+                note = f" It was placed after the line that begins “{record['after_line'][:60]}”."
+            elif not note:
+                note = " With no `after_line`, it was placed at the end of the section."
         return f"Accepted as fact #{record['id']}. It will read: {record['text']}{note}"
 
     def final_markdown(self) -> str:
@@ -888,7 +943,7 @@ async def run_research_agent(
     if trace is None:
         trace = {}
     trace.update({
-        "model": MODEL, "design": "quoted_facts", "turns": 0, "model_calls": [],
+        "model": model_caps.research_model(), "design": "quoted_facts", "turns": 0, "model_calls": [],
         "web_searches": [], "web_results": [], "web_fetches": [], "pages_read": [],
         "fetch_errors": [], "facts_accepted": [], "facts_rejected": [],
         "prior_facts": list(prior_facts or []), "refresh": bool(refresh),
@@ -913,7 +968,8 @@ async def run_research_agent(
     choice = research_provider()
     trace.update({"provider": backend.provider, "model": backend.model, "search": choice["search"]})
     system_prompt = SYSTEM_PROMPT_TEMPLATE.format(
-        suggested_sources=SUGGESTED_SOURCES, max_turns=MAX_TURNS)
+        suggested_sources=SUGGESTED_SOURCES, max_turns=MAX_TURNS,
+        max_searches=WEB_SEARCH_MAX_USES, max_fetches=WEB_FETCH_MAX_USES)
     if refresh:
         system_prompt += REFRESH_NOTE
     if choice["search"] is None:
@@ -943,7 +999,7 @@ async def run_research_agent(
         await _emit(on_progress, "thinking", f"Turn {turn + 1}/{MAX_TURNS}")
         turns_left = MAX_TURNS - turn
         if turns_left in (WRAP_UP_TURNS_LEFT, 1) and last_notice_at != turns_left:
-            if _append_user_note(messages, _wrap_up_note(turns_left)):
+            if _append_user_note(messages, _wrap_up_note(turns_left), as_system=backend.system_notes):
                 last_notice_at = turns_left
                 trace.setdefault("wrap_up_notices", []).append(turn + 1)
 
@@ -962,12 +1018,19 @@ async def run_research_agent(
         for r in trace["web_results"]:
             fetcher.allow(r["url"])
 
+        trace["stop"] = stop_reason or ""
+        if stop_reason == "refusal":
+            # The model's safety checks declined the turn. Asking again gets
+            # the same answer; keep the facts accepted so far and stop.
+            trace["refused"] = True
+            await _emit(on_progress, "refused", "The research model declined to continue; keeping the facts so far")
+            break
+
         messages.append({"role": "assistant", "content": content})
         for block in content:
             if _block_get(block, "type") == "text" and (_block_get(block, "text") or "").strip():
                 await _emit(on_text, _block_get(block, "text").strip())
 
-        trace["stop"] = stop_reason or ""
         if stop_reason == "end_turn":
             break
         if stop_reason == "pause_turn":
@@ -1038,7 +1101,7 @@ async def run_research_agent(
     # finalize call. The facts are already accepted; spend one request,
     # forced to the finalize tool, to record the summary. Skipped after
     # pause_turn, where the transcript must be re-sent unchanged.
-    if not finalized and trace.get("stop") != "pause_turn":
+    if not finalized and trace.get("stop") not in ("pause_turn", "refusal"):
         summary = await _finalize_only_turn(backend, system_prompt, tools, messages, trace)
         if summary:
             await _emit(on_progress, "finalizing", summary)
@@ -1079,7 +1142,7 @@ async def _finalize_only_turn(backend, system_prompt: str, tools: List[Dict[str,
     """Ask for the finalize call and nothing else. Never raises: a failure
     here only loses the summary, never the facts."""
     msgs = list(messages)
-    if not _append_user_note(msgs, FINALIZE_NOTE):
+    if not _append_user_note(msgs, FINALIZE_NOTE, as_system=getattr(backend, "system_notes", False)):
         msgs.append({"role": "user", "content": FINALIZE_NOTE})
     trace["finalize_turn"] = True
     try:

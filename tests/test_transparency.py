@@ -326,6 +326,7 @@ class _FakeClient:
                 outer.requests.append(kw)
                 return _FakeStream(message)
         self.messages = Messages()
+        self.beta = type("Beta", (), {"messages": self.messages})()   # the refusal-fallback endpoint
 
 
 # ── Shell confinement, dedupe, reads, web basis ────────────────────────────

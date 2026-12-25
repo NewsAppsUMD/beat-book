@@ -638,6 +638,7 @@
     const cites = m.citations || {}, stats = cites.stats || {}, corpus = m.corpus || {};
     const cal = cites.calibration || {};
     const webOff = research.skipped || m.web_research === false;
+    const chatEffort = ((m.providers || {}).chat || {}).effort || '';
     const accepted = research.facts_accepted || [], rejected = research.facts_rejected || [];
     const read = agent.stories_read || [], scanned = agent.stories_scanned_only || [];
     const problems = [...(m.errors || []), ...(m.draft_check && !m.draft_check.ok ? m.draft_check.problems : [])];
@@ -668,7 +669,7 @@
         chips: [btChip(`${fmtNum(read.length)} read in full`), scanned.length ? btChip(`${fmtNum(scanned.length)} skimmed`) : '', btChip(plural(agent.turns || 0, 'turn'))],
         body: btFeed(writerFeed(m, rel)) + btKv([
           ['Explored with', explore.length ? `${escapeHtml(agent.explore_model || '')}${fmtTokens(explore) ? ` <span class="bt-muted">· ${fmtTokens(explore)} tokens</span>` : ''}` : ''],
-          ['Wrote with', write.length ? `${escapeHtml(agent.write_model || '')}${fmtTokens(write) ? ` <span class="bt-muted">· ${fmtTokens(write)} tokens</span>` : ''}` : ''],
+          ['Wrote with', write.length ? `${escapeHtml(agent.write_model || '')}${chatEffort ? ` <span class="bt-muted">· ${escapeHtml(chatEffort)} effort</span>` : ''}${fmtTokens(write) ? ` <span class="bt-muted">· ${fmtTokens(write)} tokens</span>` : ''}` : ''],
           ['Sent', btEgress(m, ['Write the beat book'])],
         ]) + btPrompt('Instructions given to the writing model', agent.write_system_prompt),
       }));
@@ -999,8 +1000,87 @@
       parts.push(`<details class="book-update-note"><summary><strong>Version ${bookUpdate.version}</strong>`
         + `${when ? ` · updated ${escapeHtml(when)}` : ''}${bits.length ? ` · ${escapeHtml(bits.join(', '))}` : ''}`
         + ` · what changed</summary><div class="book-update-body">Loading…</div></details>`);
+      parts.push('<p class="book-update-new is-empty"><span class="new-swatch" aria-hidden="true"></span>'
+        + '<span class="new-count"></span> '
+        + '<button type="button" class="btn-link" data-reader-action="toggle-new">Hide highlighting</button> '
+        + '<button type="button" class="btn-link" data-reader-action="next-new">Go to the next one</button></p>');
     }
     return parts.join('');
+  }
+
+  // ── What the last update added ──────────────────────────────────────────
+  // The update record keeps a diff of the Markdown. A claim is new when its
+  // text is in a line the update added and in none it took out, so a
+  // sentence worked into an existing paragraph is marked without the rest
+  // of that paragraph. Works for any updated book, including older ones.
+  const newKey = (s) => (s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+  function claimKey(span) {
+    const copy = span.cloneNode(true);
+    copy.querySelectorAll('sup, .web-badge').forEach(n => n.remove());
+    return newKey(copy.textContent);
+  }
+
+  let newCursor = -1;
+
+  async function markNewText() {
+    const id = currentBookId;
+    newCursor = -1;
+    const contentEl = $('reader-content');
+    const note = contentEl && contentEl.querySelector('.book-update-new');
+    if (!note || bookUpdate.version <= 1) return;
+    try {
+      if (!manifestCache) {
+        const r = await fetch(bookFile('manifest'));
+        if (!r.ok) return;
+        const data = await r.json();
+        if (id !== currentBookId) return;
+        manifestCache = data;
+      }
+    } catch (e) { return; }
+    const diff = (manifestCache.update && manifestCache.update.changes && manifestCache.update.changes.unified_diff) || '';
+    const added = [], removed = [];
+    diff.split('\n').forEach(l => {
+      if (l.startsWith('+') && !l.startsWith('+++')) added.push(` ${newKey(l.slice(1))} `);
+      else if (l.startsWith('-') && !l.startsWith('---')) removed.push(` ${newKey(l.slice(1))} `);
+    });
+    if (!added.length) return;
+    let n = 0;
+    contentEl.querySelectorAll('.claim').forEach(span => {
+      const key = claimKey(span);
+      if (key.length < 12) return;
+      const probe = ` ${key} `;
+      if (added.some(a => a.includes(probe)) && !removed.some(r => r.includes(probe))) {
+        span.classList.add('claim-new');
+        n += 1;
+      }
+    });
+    if (!n) return;
+    note.querySelector('.new-count').textContent =
+      `${n} ${n === 1 ? 'passage' : 'passages'} added by the last update ${n === 1 ? 'is' : 'are'} highlighted.`;
+    note.classList.remove('is-empty');
+    contentEl.classList.add('show-new');
+  }
+
+  function toggleNew(btn) {
+    const on = $('reader-content').classList.toggle('show-new');
+    btn.textContent = on ? 'Hide highlighting' : 'Highlight what the update added';
+  }
+
+  function nextNew() {
+    const contentEl = $('reader-content');
+    const marks = [...contentEl.querySelectorAll('.claim-new')];
+    if (!marks.length) return;
+    contentEl.classList.add('show-new');
+    const btn = contentEl.querySelector('[data-reader-action="toggle-new"]');
+    if (btn) btn.textContent = 'Hide highlighting';
+    // In reading order, wrapping to the first after the last.
+    newCursor = (newCursor + 1) % marks.length;
+    const target = marks[newCursor];
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    marks.forEach(m => m.classList.remove('claim-new-flash'));
+    void target.offsetWidth;
+    target.classList.add('claim-new-flash');
   }
 
   function mkEl(tag, text, className) {
@@ -1311,6 +1391,7 @@
     });
 
     setTimeout(initSectionNavigation, 50);
+    markNewText();
   }
 
   // Fallback for when citation data ({stem}.json) isn't available (citation
@@ -1431,6 +1512,8 @@
       'web-fact': (el) => openWebFact(+el.dataset.i),
       'toggle-quote': (el) => toggleQuote(el),
       'toggle-sourcing': () => toggleSourcing(),
+      'toggle-new': (el) => toggleNew(el),
+      'next-new': () => nextNew(),
       'manifest': () => openManifest(),
     };
     document.addEventListener('click', (e) => {

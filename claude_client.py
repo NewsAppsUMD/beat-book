@@ -16,8 +16,7 @@ import threading
 from typing import Optional
 from anthropic import Anthropic
 
-CHAT_MODEL = "claude-sonnet-4-6"
-
+# The writing model is a setting: see model_caps.write_model().
 
 # Per-request timeout for the Anthropic client. The SDK default is 10
 # minutes; 600s leaves headroom for long tool-use turns (Opus with

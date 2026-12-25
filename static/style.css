@@ -2238,6 +2238,28 @@ details[open] > .bt-stage-head .bt-chevron { transform: rotate(180deg); }
 }
 .book-update-failed strong { color: var(--danger); }
 .book-update-note + .book-update-note, .book-update-note + .book-damaged { margin-top: 0; }
+.book-update-new {
+  margin: -0.75rem 0 1.25rem; font-size: 0.88rem; color: var(--text-muted);
+}
+.book-update-new .btn-link { margin-left: 0.35rem; }
+/* Stays in reach while reading, so "next" can be pressed again. */
+#reader-content.show-new .book-update-new {
+  position: sticky; top: 0; z-index: 2; padding: 0.45rem 0;
+  background: var(--bg); border-bottom: 1px solid var(--border);
+}
+.book-update-new.is-empty { display: none; }
+.new-swatch {
+  display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px;
+  margin-right: 0.4rem; vertical-align: -0.1rem;
+  background: var(--success-soft); border-bottom: 2px solid var(--success);
+}
+#reader-content.show-new .claim-new {
+  background: var(--success-soft); border-radius: 2px;
+  box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--success) 55%, transparent);
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+}
+@keyframes claim-new-flash { from { background: color-mix(in srgb, var(--success) 30%, transparent); } }
+#reader-content.show-new .claim-new-flash { animation: claim-new-flash 1.4s ease-out; }
 .book-update-body { margin-top: 0.7rem; }
 .book-update-body h4 { margin: 0.8rem 0 0.25rem; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); }
 .book-update-body h4:first-child { margin-top: 0; }
