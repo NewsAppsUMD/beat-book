@@ -60,6 +60,7 @@
   let pendingSession = null;          // /process result awaiting topic selection
   let currentView = "library";
   const books = new Map();            // id → record
+  let folders = [];                   // [{id, name}], by name
   const bookSockets = new Map();      // id → WebSocket
   let uiGenBookId = null;             // book whose progress the stepper is showing
   let currentBookId = null;          // book open in the reader
@@ -122,73 +123,216 @@
 
   async function fetchBooks() {
     try {
-      const resp = await fetch("/books");
+      const [resp, fresp] = await Promise.all([fetch("/books"), fetch("/folders")]);
       if (!resp.ok) return;
       const list = await resp.json();
+      if (fresp.ok) folders = await fresp.json();
       // Replace store contents, preserving nothing stale.
       const ids = new Set();
       for (const rec of list) { books.set(rec.id, { ...books.get(rec.id), ...rec }); ids.add(rec.id); }
       for (const id of [...books.keys()]) if (!ids.has(id)) books.delete(id);
       renderSidebar();
       renderLibrary();
+      renderFolderChoice();
       reconnectActive();
       maybePoll();
     } catch (e) { /* offline / transient */ }
   }
 
+  // ── Folders and stacks ─────────────────────────────────────────────────────
+  // A folder is the reporter's own grouping. A stack is automatic: two or more
+  // books in one folder that were built from the same stories.
+  const UNFILED = "unfiled";
+  const openState = (() => {
+    // Folders are open and stacks closed unless the reporter changed them.
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem("beatbook.open") || "{}") || {}; } catch (e) {}
+    return {
+      isOpen(key, byDefault) { return key in saved ? !!saved[key] : byDefault; },
+      set(key, open) { saved[key] = open; try { localStorage.setItem("beatbook.open", JSON.stringify(saved)); } catch (e) {} },
+    };
+  })();
+  const folderKey = (id) => `f:${id || UNFILED}`;
+  const stackKey = (folderId, group) => `g:${folderId || UNFILED}:${group}`;
+
+  function organizedBooks() {
+    const known = new Set(folders.map(f => f.id));
+    const byFolder = new Map();
+    for (const b of sortedBooks()) {
+      const fid = known.has(b.folder_id) ? b.folder_id : null;
+      if (!byFolder.has(fid)) byFolder.set(fid, []);
+      byFolder.get(fid).push(b);
+    }
+    const section = (folder) => {
+      const list = byFolder.get(folder ? folder.id : null) || [];
+      const groups = new Map();
+      for (const b of list) if (b.source_group) groups.set(b.source_group, (groups.get(b.source_group) || 0) + 1);
+      const items = [], stacks = new Map();
+      for (const b of list) {                       // newest first, so a stack sits where its newest build would
+        if (b.source_group && groups.get(b.source_group) > 1) {
+          let st = stacks.get(b.source_group);
+          if (!st) { st = { stack: b.source_group, books: [] }; stacks.set(b.source_group, st); items.push(st); }
+          st.books.push(b);
+        } else items.push({ book: b });
+      }
+      return { folder, items, count: list.length };
+    };
+    const sections = folders.map(section);
+    const loose = section(null);
+    if (loose.count || !sections.length) sections.push(loose);
+    return sections;
+  }
+
+  function modelLabel(m) {
+    if (!m) return "";
+    const c = /^claude-([a-z]+)-(\d+)-(\d+)/.exec(m);
+    return c ? `${c[1][0].toUpperCase()}${c[1].slice(1)} ${c[2]}.${c[3]}` : m.replace(/^ollama\//, "");
+  }
+  // What distinguishes one build of the same stories from another.
+  function buildLabel(b) {
+    return [modelLabel(b.write_model), b.style,
+            b.web_research === false ? "no web research" : (b.web_research ? "web research" : ""),
+            b.custom_instructions ? "custom instructions" : ""].filter(Boolean).join(" · ");
+  }
+  function stackDot(list) {
+    for (const cls of ["generating", "queued", "failed", "ready"]) if (list.some(b => dotClass(b) === cls)) return cls;
+    return "";
+  }
+
+  function sidebarBook(b, nested) {
+    const item = document.createElement("div");
+    item.className = "book-item" + (nested ? " nested" : "") + (isUnread(b) ? " unread" : "") + (b.id === currentBookId ? " active" : "");
+    item.dataset.id = b.id;
+    item.innerHTML =
+      `<span class="status-dot ${dotClass(b)}" title="${escapeHtml(b.status)}"></span>` +
+      `<span class="book-title" title="${escapeHtml(nested ? buildLabel(b) : "")}">${escapeHtml(b.title || "Untitled")}</span>` +
+      (b.warning ? `<span class="book-warning" title="${escapeHtml("May be damaged: " + b.warning)}">⚠</span>` : "") +
+      `<button class="book-item-menu" aria-label="More actions">⋯</button>`;
+    item.addEventListener("click", () => activateBook(b.id));
+    item.querySelector(".book-item-menu").addEventListener("click", (e) => openBookMenu(b.id, e));
+    return item;
+  }
+
   function renderSidebar() {
-    const list = sortedBooks();
     bookListEl.innerHTML = "";
-    if (list.length === 0) {
+    if (books.size === 0 && folders.length === 0) {
       bookListEl.innerHTML = `<div class="sidebar-empty-note">No beat books yet.</div>`;
       return;
     }
-    for (const b of list) {
-      const item = document.createElement("div");
-      item.className = "book-item" + (isUnread(b) ? " unread" : "") + (b.id === currentBookId ? " active" : "");
-      item.dataset.id = b.id;
-      item.innerHTML =
-        `<span class="status-dot ${dotClass(b)}" title="${escapeHtml(b.status)}"></span>` +
-        `<span class="book-title">${escapeHtml(b.title || "Untitled")}</span>` +
-        (b.warning ? `<span class="book-warning" title="${escapeHtml("May be damaged: " + b.warning)}">⚠</span>` : "") +
-        `<button class="book-item-menu" aria-label="More actions">⋯</button>`;
-      item.addEventListener("click", () => activateBook(b.id));
-      item.querySelector(".book-item-menu").addEventListener("click", (e) => openBookMenu(b.id, e));
-      bookListEl.appendChild(item);
+    for (const sec of organizedBooks()) {
+      const fid = sec.folder ? sec.folder.id : null;
+      let open = true;
+      if (folders.length) {
+        open = openState.isOpen(folderKey(fid), true);
+        const head = document.createElement("div");
+        head.className = "folder-row" + (open ? " open" : "");
+        head.innerHTML =
+          `<span class="twisty" aria-hidden="true"></span>` +
+          `<span class="folder-name">${escapeHtml(sec.folder ? sec.folder.name : "Unfiled")}</span>` +
+          `<span class="folder-count">${sec.count}</span>` +
+          (sec.folder ? `<button class="book-item-menu" aria-label="Folder actions">⋯</button>` : "");
+        head.setAttribute("role", "button");
+        head.setAttribute("aria-expanded", String(open));
+        head.addEventListener("click", () => { openState.set(folderKey(fid), !open); renderSidebar(); });
+        const menu = head.querySelector(".book-item-menu");
+        if (menu) menu.addEventListener("click", (e) => openFolderMenu(sec.folder.id, e));
+        bookListEl.appendChild(head);
+        if (open && !sec.count) {
+          const note = document.createElement("div");
+          note.className = "sidebar-empty-note folder-empty";
+          note.textContent = "Empty. Use a book's ⋯ menu to move it here.";
+          bookListEl.appendChild(note);
+        }
+      }
+      if (!open) continue;
+      for (const it of sec.items) {
+        if (it.book) { bookListEl.appendChild(sidebarBook(it.book, false)); continue; }
+        const key = stackKey(fid, it.stack);
+        // A stack holding the open book stays open, so the reader can see where they are.
+        const sOpen = openState.isOpen(key, false) || it.books.some(b => b.id === currentBookId);
+        const row = document.createElement("div");
+        row.className = "book-item stack-row" + (sOpen ? " open" : "") + (it.books.some(isUnread) ? " unread" : "");
+        row.innerHTML =
+          `<span class="twisty" aria-hidden="true"></span>` +
+          `<span class="book-title">${escapeHtml(it.books[0].title || "Untitled")}</span>` +
+          `<span class="stack-count" title="${it.books.length} books built from the same stories">${it.books.length}</span>` +
+          `<span class="status-dot ${stackDot(it.books)}"></span>` +
+          `<button class="book-item-menu" aria-label="Actions for these builds">⋯</button>`;
+        row.setAttribute("role", "button");
+        row.setAttribute("aria-expanded", String(sOpen));
+        row.addEventListener("click", () => { openState.set(key, !sOpen); renderSidebar(); });
+        row.querySelector(".book-item-menu").addEventListener("click", (e) => openStackMenu(it.books.map(b => b.id), e));
+        bookListEl.appendChild(row);
+        if (sOpen) for (const b of it.books) bookListEl.appendChild(sidebarBook(b, true));
+      }
     }
   }
 
+  function libraryCard(b, inStack) {
+    const card = document.createElement("div");
+    card.className = "library-card" + (inStack ? " in-stack" : "");
+    card.dataset.id = b.id;
+    const created = b.created_at ? new Date(b.created_at * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "";
+    const counts = [];
+    if (b.num_stories) counts.push(`${b.num_stories} ${b.num_stories === 1 ? "story" : "stories"}`);
+    if (b.num_topics) counts.push(`${b.num_topics} ${b.num_topics === 1 ? "topic" : "topics"}`);
+    // Once a ready book has been opened, drop the status chip — just date + details.
+    const opened = b.status === "ready" && b.opened_at;
+    const statusHtml = opened ? "" :
+      `<span class="library-card-status ${b.status}"><span class="status-dot ${dotClass(b)}"></span>${escapeHtml(statusLabel(b))}</span>`;
+    const label = inStack ? buildLabel(b) : "";
+    card.innerHTML =
+      `<div class="library-card-title">${escapeHtml(b.title || "Untitled")}</div>` +
+      `<div class="library-card-meta">` +
+        statusHtml +
+        (created ? `<span>${created}</span>` : "") +
+        (counts.length ? `<span>${counts.join(" · ")}</span>` : "") +
+      `</div>` +
+      (label ? `<div class="library-card-build">${escapeHtml(label)}</div>` : "") +
+      (b.warning ? `<div class="library-card-warning" title="${escapeHtml(b.warning)}">⚠ May be damaged. Open it to see why.</div>` : "");
+    card.addEventListener("click", () => activateBook(b.id));
+    return card;
+  }
+
   function renderLibrary() {
-    const list = sortedBooks();
-    if (list.length === 0) {
+    if (books.size === 0) {
       libraryGrid.innerHTML = "";
       libraryEmpty.hidden = false;
       return;
     }
     libraryEmpty.hidden = true;
     libraryGrid.innerHTML = "";
-    for (const b of list) {
-      const card = document.createElement("div");
-      card.className = "library-card";
-      card.dataset.id = b.id;
-      const created = b.created_at ? new Date(b.created_at * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "";
-      const counts = [];
-      if (b.num_stories) counts.push(`${b.num_stories} ${b.num_stories === 1 ? "story" : "stories"}`);
-      if (b.num_topics) counts.push(`${b.num_topics} ${b.num_topics === 1 ? "topic" : "topics"}`);
-      // Once a ready book has been opened, drop the status chip — just date + details.
-      const opened = b.status === "ready" && b.opened_at;
-      const statusHtml = opened ? "" :
-        `<span class="library-card-status ${b.status}"><span class="status-dot ${dotClass(b)}"></span>${escapeHtml(statusLabel(b))}</span>`;
-      card.innerHTML =
-        `<div class="library-card-title">${escapeHtml(b.title || "Untitled")}</div>` +
-        `<div class="library-card-meta">` +
-          statusHtml +
-          (created ? `<span>${created}</span>` : "") +
-          (counts.length ? `<span>${counts.join(" · ")}</span>` : "") +
-        `</div>` +
-        (b.warning ? `<div class="library-card-warning" title="${escapeHtml(b.warning)}">⚠ May be damaged. Open it to see why.</div>` : "");
-      card.addEventListener("click", () => activateBook(b.id));
-      libraryGrid.appendChild(card);
+    for (const sec of organizedBooks()) {
+      const fid = sec.folder ? sec.folder.id : null;
+      if (folders.length) {
+        if (!sec.count) continue;                    // an empty folder shows in the sidebar only
+        const h = document.createElement("h2");
+        h.className = "library-section";
+        h.innerHTML = `${escapeHtml(sec.folder ? sec.folder.name : "Unfiled")} <span>${sec.count}</span>`;
+        libraryGrid.appendChild(h);
+      }
+      for (const it of sec.items) {
+        if (it.book) { libraryGrid.appendChild(libraryCard(it.book, false)); continue; }
+        const key = stackKey(fid, it.stack);
+        const sOpen = openState.isOpen(key, false);
+        const newest = it.books[0];
+        const card = document.createElement("div");
+        card.className = "library-card library-stack" + (sOpen ? " open" : "");
+        const n = newest.num_stories;
+        card.innerHTML =
+          `<div class="library-card-title">${escapeHtml(newest.title || "Untitled")}</div>` +
+          `<div class="library-card-meta">` +
+            `<span class="library-stack-count">${it.books.length} builds</span>` +
+            (n ? `<span>${n} ${n === 1 ? "story" : "stories"}</span>` : "") +
+            (it.books.some(isUnread) ? `<span class="library-card-status ready"><span class="status-dot ready"></span>New</span>` : "") +
+          `</div>` +
+          `<div class="library-card-build">${sOpen ? "Hide the builds" : "Built from the same stories. Show them."}</div>`;
+        card.setAttribute("role", "button");
+        card.setAttribute("aria-expanded", String(sOpen));
+        card.addEventListener("click", () => { openState.set(key, !sOpen); renderLibrary(); renderSidebar(); });
+        libraryGrid.appendChild(card);
+        if (sOpen) for (const b of it.books) libraryGrid.appendChild(libraryCard(b, true));
+      }
     }
   }
 
@@ -430,27 +574,108 @@
   function closeBookMenu() {
     if (bookMenuEl) { bookMenuEl.remove(); bookMenuEl = null; document.removeEventListener("click", closeBookMenu); }
   }
-  function openBookMenu(id, ev) {
-    ev.stopPropagation();
+  // A small menu under the button that was clicked. actions: [label, fn, cssClass].
+  function openMenu(actions, ev, anchor) {
+    if (ev) ev.stopPropagation();
+    const r = anchor || ev.currentTarget.getBoundingClientRect();
     closeBookMenu();
-    const b = books.get(id);
-    if (!b) return;
-    const actions = [];
-    if (b.status === "ready" || b.status === "updating") actions.push(["Open", () => openBook(id)]);
-    actions.push(["Rename", () => renameBook(id)]);
-    actions.push(["Delete", () => deleteBook(id), "danger"]);
     bookMenuEl = document.createElement("div");
     bookMenuEl.className = "book-menu";
-    bookMenuEl.innerHTML = actions.map((a, i) => `<button class="book-menu-item ${a[2] || ""}" data-i="${i}">${a[0]}</button>`).join("");
+    bookMenuEl.innerHTML = actions.map((a, i) => `<button class="book-menu-item ${a[2] || ""}" data-i="${i}">${escapeHtml(a[0])}</button>`).join("");
     document.body.appendChild(bookMenuEl);
-    const r = ev.currentTarget.getBoundingClientRect();
-    bookMenuEl.style.top = `${r.bottom + 4}px`;
-    bookMenuEl.style.left = `${Math.min(r.left, window.innerWidth - 170)}px`;
+    bookMenuEl.style.top = `${Math.min(r.bottom + 4, window.innerHeight - bookMenuEl.offsetHeight - 8)}px`;
+    bookMenuEl.style.left = `${Math.min(r.left, window.innerWidth - 220)}px`;
     bookMenuEl.querySelectorAll(".book-menu-item").forEach(btn => btn.addEventListener("click", (e) => {
       e.stopPropagation(); const i = +btn.dataset.i; closeBookMenu(); actions[i][1]();
     }));
     setTimeout(() => document.addEventListener("click", closeBookMenu), 0);
   }
+  function openBookMenu(id, ev) {
+    const b = books.get(id);
+    if (!b) { ev.stopPropagation(); return; }
+    const anchor = ev.currentTarget.getBoundingClientRect();
+    const actions = [];
+    if (b.status === "ready" || b.status === "updating") actions.push(["Open", () => openBook(id)]);
+    actions.push(["Rename", () => renameBook(id)]);
+    actions.push(["Move to folder…", () => openMoveMenu([id], anchor)]);
+    actions.push(["Delete", () => deleteBook(id), "danger"]);
+    openMenu(actions, ev);
+  }
+  function openStackMenu(ids, ev) {
+    const anchor = ev.currentTarget.getBoundingClientRect();
+    openMenu([[`Move all ${ids.length} builds…`, () => openMoveMenu(ids, anchor)]], ev);
+  }
+  function openFolderMenu(folderId, ev) {
+    openMenu([["Rename folder", () => renameFolder(folderId)],
+              ["Delete folder", () => deleteFolder(folderId), "danger"]], ev);
+  }
+  // Second step of "Move to folder": pick where.
+  function openMoveMenu(ids, anchor) {
+    const here = new Set(ids.map(id => (books.get(id) || {}).folder_id || null));
+    const actions = folders.filter(f => !(here.size === 1 && here.has(f.id)))
+      .map(f => [f.name, () => moveBooks(ids, f.id)]);
+    if (!(here.size === 1 && here.has(null))) actions.push(["Unfiled", () => moveBooks(ids, null)]);
+    actions.push(["New folder…", async () => { const f = await newFolder(); if (f) moveBooks(ids, f.id); }]);
+    openMenu(actions, null, anchor);
+  }
+
+  async function folderCall(method, url, body) {
+    try {
+      const r = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) { alert(data.error || "That didn't work."); return null; }
+      return data;
+    } catch (e) { alert("Couldn't reach the server."); return null; }
+  }
+  function sortFolders() { folders.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase())); }
+  async function newFolder() {
+    const name = window.prompt("Name the new folder", "");
+    if (name == null || !name.trim()) return null;
+    const f = await folderCall("POST", "/folders", { name });
+    if (!f) return null;
+    folders.push(f); sortFolders(); renderSidebar(); renderLibrary(); renderFolderChoice();
+    return f;
+  }
+  async function renameFolder(id) {
+    const f = folders.find(x => x.id === id); if (!f) return;
+    const name = window.prompt("Rename folder", f.name);
+    if (name == null || !name.trim() || name.trim() === f.name) return;
+    const got = await folderCall("PATCH", `/folders/${id}`, { name });
+    if (!got) return;
+    f.name = got.name; sortFolders(); renderSidebar(); renderLibrary(); renderFolderChoice();
+  }
+  async function deleteFolder(id) {
+    const f = folders.find(x => x.id === id); if (!f) return;
+    const n = [...books.values()].filter(b => b.folder_id === id).length;
+    const what = n ? ` Its ${n === 1 ? "book goes" : `${n} books go`} back to Unfiled; nothing is deleted.` : "";
+    if (!window.confirm(`Delete the folder “${f.name}”?${what}`)) return;
+    if (!await folderCall("DELETE", `/folders/${id}`)) return;
+    folders = folders.filter(x => x.id !== id);
+    for (const b of books.values()) if (b.folder_id === id) delete b.folder_id;
+    renderSidebar(); renderLibrary(); renderFolderChoice();
+  }
+  async function moveBooks(ids, folderId) {
+    for (const id of ids) {
+      const got = await folderCall("PATCH", `/books/${id}`, { folder_id: folderId });
+      if (!got) break;
+      const b = books.get(id);
+      if (b) { if (folderId) b.folder_id = folderId; else delete b.folder_id; }
+    }
+    if (folderId) openState.set(folderKey(folderId), true);
+    renderSidebar(); renderLibrary();
+  }
+
+  // The wizard's folder choice. Hidden until a folder exists.
+  function renderFolderChoice() {
+    const wrap = $("folder-choice"), sel = $("folder-select");
+    if (!wrap || !sel) return;
+    const keep = sel.value;
+    wrap.hidden = folders.length === 0;
+    sel.innerHTML = `<option value="">Choose for me</option>` +
+      folders.map(f => `<option value="${escapeHtml(f.id)}">${escapeHtml(f.name)}</option>`).join("");
+    if ([...sel.options].some(o => o.value === keep)) sel.value = keep;
+  }
+
   async function renameBook(id) {
     const b = books.get(id); if (!b) return;
     const t = window.prompt("Rename beat book", b.title || "");
@@ -612,6 +837,7 @@
   }
 
   $("open-search-btn").addEventListener("click", openSearch);
+  if ($("new-folder-btn")) $("new-folder-btn").addEventListener("click", () => newFolder());
   $("search-close").addEventListener("click", closeSearch);
   $("search-backdrop").addEventListener("click", closeSearch);
   searchInput.addEventListener("input", () => renderSearchResults(searchInput.value));
@@ -1011,7 +1237,7 @@
       const style = styleRadio ? styleRadio.value : "narrative";
       const lengthRadio = document.querySelector('input[name="length"]:checked');
       const length = lengthRadio ? lengthRadio.value : "standard";
-      const resp = await fetch("/books", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ session_id: pendingSession.session_id, selected_topics: selected, style, length, web_research: webResearchOn(), custom_instructions: instructionsInput ? instructionsInput.value.trim() : "" }) });
+      const resp = await fetch("/books", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ session_id: pendingSession.session_id, selected_topics: selected, style, length, web_research: webResearchOn(), custom_instructions: instructionsInput ? instructionsInput.value.trim() : "", ...($("folder-select") && $("folder-select").value ? { folder_id: $("folder-select").value } : {}) }) });
       const data = await resp.json();
       if (!resp.ok) { setGenerating("Couldn't start", data.error || "Failed to enqueue generation."); setShimmerIndeterminate(); return; }
       setWorking(false);                          // generation is server-side now

@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=PT+Sans:wght@400;700&family=PT+Sans+Caption:wght@400;700&display=swap"
     rel="stylesheet">
-  <link rel="stylesheet" href="/static/style.css?v=36">
+  <link rel="stylesheet" href="/static/style.css?v=37">
   <script src="/static/vendor/marked.min.js"></script>
 </head>
 
@@ -41,7 +41,9 @@
         <span class="kbd" aria-hidden="true">⌘K</span>
       </button>
 
-      <div class="sidebar-section-label">Beat books</div>
+      <div class="sidebar-section-label">Beat books
+        <button class="sidebar-new-folder" id="new-folder-btn" title="New folder" aria-label="New folder">+ Folder</button>
+      </div>
       <nav class="sidebar-books" id="book-list" aria-label="Past beat books"></nav>
     </aside>
 
@@ -220,6 +222,12 @@
                     Say what the material is or what the book should focus on. The writing and research steps follow it, and so do later updates.
                     <span class="custom-instructions-count" id="custom-instructions-count" aria-live="polite"></span>
                   </p>
+                </div>
+
+                <div class="style-selector" id="folder-choice" hidden>
+                  <label class="style-heading" for="folder-select">Folder</label>
+                  <select id="folder-select" class="folder-select" aria-describedby="folder-help"></select>
+                  <p class="custom-instructions-help" id="folder-help">“Choose for me” files the book with earlier builds of the same stories, if they share a folder.</p>
                 </div>
 
                 <details class="egress-plan" id="egress-plan" hidden>
@@ -402,7 +410,7 @@
   </div>
 
   <script src="/static/reader.js?v=37"></script>
-  <script src="/static/app.js?v=33"></script>
+  <script src="/static/app.js?v=34"></script>
 </body>
 
 </html>
