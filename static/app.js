@@ -481,6 +481,10 @@
     urlInput.value = ""; refreshUploadButton();
     uploadStatus.hidden = true; uploadBtn.disabled = true;
     previewState = []; pendingSession = null;
+    const instructionsEl = $("custom-instructions-input");
+    if (instructionsEl) { instructionsEl.value = ""; }
+    const countEl = $("custom-instructions-count");
+    if (countEl) countEl.textContent = "";
     previewSources.innerHTML = ""; previewExcluded.innerHTML = ""; previewExcluded.hidden = true;
     if (generatingActions) generatingActions.hidden = true;
     resetStats(); stopElapsed();
@@ -923,6 +927,16 @@
 
   // Web research on/off: the viewer's last choice is remembered in this
   // browser, and the egress table follows it.
+  // The reporter's own direction for the book. The server enforces the same limit.
+  const instructionsInput = $("custom-instructions-input");
+  const instructionsCount = $("custom-instructions-count");
+  function showInstructionsCount() {
+    if (!instructionsInput || !instructionsCount) return;
+    const left = instructionsInput.maxLength - instructionsInput.value.length;
+    instructionsCount.textContent = left <= 300 ? `${left.toLocaleString()} characters left.` : "";
+  }
+  if (instructionsInput) instructionsInput.addEventListener("input", showInstructionsCount);
+
   const researchToggle = $("web-research-toggle");
   function webResearchOn() { return !researchToggle || researchToggle.checked; }
   if (researchToggle) {
@@ -997,7 +1011,7 @@
       const style = styleRadio ? styleRadio.value : "narrative";
       const lengthRadio = document.querySelector('input[name="length"]:checked');
       const length = lengthRadio ? lengthRadio.value : "standard";
-      const resp = await fetch("/books", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ session_id: pendingSession.session_id, selected_topics: selected, style, length, web_research: webResearchOn() }) });
+      const resp = await fetch("/books", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ session_id: pendingSession.session_id, selected_topics: selected, style, length, web_research: webResearchOn(), custom_instructions: instructionsInput ? instructionsInput.value.trim() : "" }) });
       const data = await resp.json();
       if (!resp.ok) { setGenerating("Couldn't start", data.error || "Failed to enqueue generation."); setShimmerIndeterminate(); return; }
       setWorking(false);                          // generation is server-side now

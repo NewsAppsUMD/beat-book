@@ -139,6 +139,7 @@ def create_book(
     num_topics: int,
     selected_topics: list[str],
     style: str = "narrative",
+    custom_instructions: str = "",
 ) -> dict:
     """Create a ``queued`` book record with a unique stem. Returns the record
     (with its generated ``id`` and resolved ``stem``)."""
@@ -160,6 +161,9 @@ def create_book(
             "selected_topics": selected_topics,
             "opened_at": None,
         }
+        if custom_instructions:
+            # Kept with the book so a later update follows them too.
+            rec["custom_instructions"] = custom_instructions
         records.append(rec)
         _save(records)
         return dict(rec)

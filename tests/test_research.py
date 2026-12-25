@@ -98,6 +98,20 @@ def test_the_fallback_name_reads_the_title_properly():
     assert rf._site_from_title("Issue Papers") == ""
 
 
+def test_an_aside_in_the_source_name_does_not_cost_it_the_match():
+    # LegiStorm republishes GAO summaries. The model named the page honestly, with
+    # an aside, and the app replaced it with a name built from the title: GAO.
+    url = "https://www.legistorm.com/reports/view/gao/109596/Addressing_Legal_Barriers.html"
+    title = "Nuclear Waste: Addressing Legal and Regulatory Barriers - Government Accountability Office (GAO) report"
+    assert rf.attribution_for("LegiStorm (GAO report summary)", "Oct 16, 2026", url, title) == \
+        ("(LegiStorm, Oct 16, 2026)", "LegiStorm")
+    # The aside is not a way to pass off a name the page does not have.
+    assert rf.attribution_for("GAO (via LegiStorm)", "", url, "Report")[1] == "legistorm.com"
+    # A name that matches whole is kept as before, less the brackets.
+    assert rf.attribution_for("Government Accountability Office (GAO)", "", "https://www.gao.gov/p",
+                              "Report | Government Accountability Office (GAO)")[1] == "Government Accountability Office"
+
+
 def test_app_written_attributions_are_recognized():
     import citation_matcher as cm
     assert cm.attributed_sources("x (loevy.com, retrieved Sep 2026).") == ["loevy.com"]

@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=PT+Sans:wght@400;700&family=PT+Sans+Caption:wght@400;700&display=swap"
     rel="stylesheet">
-  <link rel="stylesheet" href="/static/style.css?v=35">
+  <link rel="stylesheet" href="/static/style.css?v=36">
   <script src="/static/vendor/marked.min.js"></script>
 </head>
 
@@ -211,6 +211,17 @@
                   </label>
                 </div>
 
+                <div class="style-selector">
+                  <label class="style-heading" for="custom-instructions-input">Custom instructions <span class="optional-label">(optional)</span></label>
+                  <textarea id="custom-instructions-input" class="custom-instructions-input" rows="3" maxlength="2000"
+                    aria-describedby="custom-instructions-help"
+                    placeholder="e.g. These are audit reports, not news stories. Or: focus on funding sources and who decides them."></textarea>
+                  <p class="custom-instructions-help" id="custom-instructions-help">
+                    Say what the material is or what the book should focus on. The writing and research steps follow it, and so do later updates.
+                    <span class="custom-instructions-count" id="custom-instructions-count" aria-live="polite"></span>
+                  </p>
+                </div>
+
                 <details class="egress-plan" id="egress-plan" hidden>
                   <summary id="egress-plan-summary">Where your material goes</summary>
                   <p class="egress-plan-lede" id="egress-plan-lede"></p>
@@ -390,8 +401,8 @@
     </div>
   </div>
 
-  <script src="/static/reader.js?v=36"></script>
-  <script src="/static/app.js?v=32"></script>
+  <script src="/static/reader.js?v=37"></script>
+  <script src="/static/app.js?v=33"></script>
 </body>
 
 </html>

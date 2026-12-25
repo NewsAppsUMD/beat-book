@@ -120,6 +120,7 @@ from embed_client import (
 )
 from chat_provider import ChatProvider, get_chat_provider
 from egress import egress_summary
+import custom_instructions
 import store
 from jobs import UPDATE_KINDS, BookJob, generation_worker
 
@@ -826,6 +827,7 @@ class CreateBookRequest(BaseModel):
     style: str = "narrative"
     length: str = "standard"        # brief | standard | indepth (see LENGTH_PRESETS)
     web_research: bool = True       # add checked facts from the web (Claude)
+    custom_instructions: str = ""   # the reporter's own direction for the book (see custom_instructions.py)
 
 
 class UpdateBookRequest(BaseModel):
@@ -963,6 +965,10 @@ async def create_book_endpoint(body: CreateBookRequest):
     pr = sess.pipeline_result
     style = body.style if body.style in VALID_STYLES else "narrative"
     target_words = LENGTH_PRESETS.get(body.length, DEFAULT_TARGET_WORDS)
+    try:
+        instructions = custom_instructions.clean(body.custom_instructions)
+    except custom_instructions.InstructionsTooLong as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
 
     valid = set(pr.topics.keys())
     selected = [t for t in body.selected_topics if t in valid]
@@ -981,10 +987,12 @@ async def create_book_endpoint(body: CreateBookRequest):
         num_topics=len(selected),
         selected_topics=selected,
         style=style,
+        custom_instructions=instructions,
     )
 
     job = BookJob(book_id=rec["id"], pipeline_result=pr, selected_topics=selected, style=style,
-                  target_words=target_words, embed_model=sess.embed_model, web_research=body.web_research)
+                  target_words=target_words, embed_model=sess.embed_model, web_research=body.web_research,
+                  custom_instructions=instructions)
     book_jobs[rec["id"]] = job
     if job_queue is not None:
         await job_queue.put(rec["id"])

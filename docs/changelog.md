@@ -1,5 +1,15 @@
 # Beat Book Builder — Changelog
 
+## Session: December 25, 2026 — Custom instructions
+
+- The topic screen has an optional **Custom instructions** box, up to 2,000 characters. A reporter can say what the material is or what the book should focus on. Addresses issue 6 and replaces the June pull request for it, which no longer merged.
+- The writing agent gets the instructions in both of its prompts, after the default structure, length and style, which they may override.
+- Trimming is told to remove passages that serve the instructions last. Web research uses them to choose which gaps to look into.
+- They are stored on the book's record, so an update follows them: adding stories uses them to decide what to add, without licence to change existing text.
+- The text is quoted inside a fixed frame in each prompt, and text over the limit is refused with a message, not cut. The build record and "How this book was made" show it.
+- A book with no instructions makes exactly the calls it made before.
+- The writer cannot search the web, so it is told who handles a request for outside coverage: the research step when web research is on, nobody when it is off. Before this, it wrote "I could not search for outside material" into a book that research then added web coverage to.
+
 ## Session: December 25, 2026 — Claude Sonnet 5.6
 
 - Claude Sonnet 5.6 now writes the book and does web research, in place of Sonnet 4.6. `ANTHROPIC_WRITE_MODEL` and `ANTHROPIC_RESEARCH_MODEL` choose another model; `claude-opus-5-6` and `claude-sonnet-4-6` are supported. The Haiku 4.5 jobs are unchanged.
