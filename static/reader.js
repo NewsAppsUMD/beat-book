@@ -649,7 +649,7 @@
     list.push(btStage({
       hue: 'neutral', icon: 'inbox', title: 'Stories and settings', sub: 'Before the build started',
       chips: [btChip(plural(corpus.num_stories || 0, 'story', 'stories')), btChip(escapeHtml(m.style || '')),
-              btChip(`about ${fmtNum(m.target_words)} words`), btChip(webOff ? 'Web research off' : 'Web research on')],
+              btChip(`about ${fmtNum(m.target_words)} words`), btChip(webOff ? (m.update ? 'No web research in this update' : 'Web research off') : 'Web research on')],
       body: btKv([
         ['Topics', escapeHtml((m.selected_topics || []).join(', '))],
         ['Stories in those topics', agent.stories_in_scope != null ? fmtNum(agent.stories_in_scope) : ''],
@@ -687,7 +687,12 @@
     }
 
     // Web research
-    if (webOff) {
+    if (webOff && m.update) {
+      // Adding stories never searches the web; facts from earlier research stay in the book.
+      const kept = (research.prior_facts || []).length;
+      list.push(btStage({ hue: 'neutral', status: 'skipped', icon: 'globe', title: 'Web research', sub: 'Not part of this update',
+        body: `<p class="bt-p">Adding stories does not search the web. ${kept ? `The ${plural(kept, 'web fact', 'web facts')} already in the book ${kept === 1 ? 'was' : 'were'} kept.` : ''} Use Update, then Refresh web research, to look for what is new.</p>` }));
+    } else if (webOff) {
       list.push(btStage({ hue: 'neutral', status: 'skipped', icon: 'globe', title: 'Web research', sub: 'Turned off for this book',
         body: '<p class="bt-p">Nothing was added from the web. Everything in the book comes from your stories and the writing model.</p>' }));
     } else if ((research.model_calls || []).length) {
@@ -1067,7 +1072,7 @@
   function openUpdateMenu(button) {
     closeUpdateMenu();
     const choices = [
-      ['stories', 'Add stories…', 'Work newer coverage into the book without changing what it says'],
+      ['stories', 'Add stories…', 'Work newer coverage into the book without changing what it says. No web search'],
       ['research', 'Refresh web research…', 'Look for what has happened since, and add facts that check out'],
     ];
     updateMenuEl = document.createElement('div');

@@ -857,3 +857,35 @@ def test_an_update_reads_every_new_story():
     assert sum(read_targets(topics).values()) < 18                 # a build reads a share
     big = {"a": list(range(60))}
     assert read_targets(big, read_all=True) == {"a": REVISE_READ_MAX}
+
+
+def test_adding_stories_never_searches_the_web_and_keeps_earlier_web_facts(tmp_path, monkeypatch):
+    jobs, store, book = _built_book(tmp_path, monkeypatch)
+    fact = {"id": 1, "fact": "Parks director Jane Doe retired in September.", "quote": "Doe retired in September.",
+            "quote_parts": ["Doe retired in September."], "url": "https://news.example.com/doe",
+            "final_url": "https://news.example.com/doe", "title": "Doe retires", "source_name": "Example News",
+            "text": "Parks director Jane Doe retired in September (Example News, Sep 2026).",
+            "section": "Key Sources & Players", "after_line": "**Jane Doe** — parks director since 2020."}
+
+    async def finds_one(*, sandbox_dir, markdown_filename, trace, **kw):
+        trace.update({"facts_accepted": [fact], "facts_rejected": []})
+        return tr.rf.insert_facts((sandbox_dir / markdown_filename).read_text(), [fact])
+
+    monkeypatch.setattr(jobs, "run_research_agent", finds_one)
+    _update(jobs, book, "research", key="k")
+    store.update_book(book["id"], web_research=True)               # a book built with web research on
+
+    async def must_not_run(**kw):
+        raise AssertionError("adding stories ran web research")
+
+    monkeypatch.setattr(jobs, "run_research_agent", must_not_run)
+    _scripted_agent(monkeypatch, jobs, lambda existing: existing + "\n- The lake budget was cut by a third in June.\n")
+    events = _update(jobs, store.get_book(book["id"]), "stories", NEW_STORIES)
+    rec = store.get_book(book["id"])
+    assert rec["status"] == "ready" and rec["version"] == 3 and not rec.get("update_error")
+    assert any(e["type"] == "research_skipped" for e in events)
+    manifest = json.loads(_read(tmp_path, book, ".manifest.json"))
+    assert manifest["web_research"] is False and manifest["research"]["skipped"] is True
+    assert [f["id"] for f in manifest["research"]["prior_facts"]] == [1]
+    web = [e for e in json.loads(_read(tmp_path, book, ".json"))["entries"] if e.get("provenance") == "web"]
+    assert web and web[0]["web_basis"] == "quoted"

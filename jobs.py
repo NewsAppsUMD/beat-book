@@ -737,8 +737,8 @@ async def run_update(
     """Update a finished book. Never raises.
 
     ``kind="stories"`` adds ``new_stories`` to the book's corpus and has the
-    writing agent revise the book with what they add. ``kind="research"``
-    reruns web research on the book as it stands. Either way the book only
+    writing agent revise the book with what they add; it does no web research.
+    ``kind="research"`` reruns web research on the book as it stands. Either way the book only
     grows: every claim and heading in it must survive, and the result is
     checked for that before anything is saved.
 
@@ -771,10 +771,9 @@ async def run_update(
         return await fail(f"Unknown update '{kind}'.")
 
     old_manifest = _read_json_file(OUTPUT_DIR / f"{stem}.manifest.json")
-    web_flag = book.get("web_research")
-    if web_flag is None:
-        web_flag = old_manifest.get("web_research", True)      # books from before the toggle always researched
-    do_research = True if kind == "research" else bool(web_flag)
+    # The two updates are separate: adding stories never searches the web, whatever the
+    # book was built with. "Refresh web research" is the action that does.
+    do_research = kind == "research"
 
     # The same key rules as a build: Anthropic is needed only by the steps that use it. The chat
     # model writes the revision and also sorts unsourced claims when citing, so either kind needs it.
@@ -929,7 +928,7 @@ async def run_update(
             stories_all = pipeline_result.stories
             merged_result = pipeline_result
 
-        # 3. Web research on the revised book (earlier facts are not repeated).
+        # 3. Web research, for a refresh only (earlier facts are not repeated).
         research_trace: dict = {} if do_research else {"skipped": True, "prior_facts": prior_facts}
         manifest["research"] = research_trace
         t_research = time.time()

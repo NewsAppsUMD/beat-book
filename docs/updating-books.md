@@ -4,8 +4,10 @@ A finished book can take in new material without being rebuilt. Open the book an
 
 | Action | What it does | What it costs |
 |---|---|---|
-| **Add stories** | You upload more files or URLs. They are read the usual way, filed under the book's topics, and the writing agent works what they add into the book. | One read of the new stories only, one writing pass over the whole book, citation matching, and web research if the book had it on. |
+| **Add stories** | You upload more files or URLs. They are read the usual way, filed under the book's topics, and the writing agent works what they add into the book. | One read of the new stories only, one writing pass over the whole book, and citation matching. No web research. |
 | **Refresh web research** | The research agent looks for what has happened since the book was written and adds facts that check out. | Web research and citation matching. No writing pass. |
+
+The two are separate. Adding stories never searches the web, even for a book built with web research on, and the web facts already in the book are kept with their quotes. To research the new material, run **Refresh web research** afterwards.
 
 Both run on the same queue as new builds, one job at a time.
 
@@ -40,7 +42,7 @@ A book that is being updated can still be opened. It shows the version it had be
 
 An update that would change nothing, because every story is a duplicate or the research found nothing new, makes no new version.
 
-A research refresh whose research fails is reported as a failure, not as nothing new. When stories are being added and the research step fails, the update goes ahead without new web facts, as a build does.
+A research refresh whose research fails is reported as a failure, not as nothing new.
 
 ## Limits
 
