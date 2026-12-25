@@ -889,3 +889,18 @@ def test_adding_stories_never_searches_the_web_and_keeps_earlier_web_facts(tmp_p
     assert [f["id"] for f in manifest["research"]["prior_facts"]] == [1]
     web = [e for e in json.loads(_read(tmp_path, book, ".json"))["entries"] if e.get("provenance") == "web"]
     assert web and web[0]["web_basis"] == "quoted"
+
+
+def test_an_update_asks_ollama_for_the_model_by_its_own_name(monkeypatch):
+    """The build record stores "ollama/<model>"; Ollama answers 404 to that."""
+    import embed_client as ec
+    asked = []
+    monkeypatch.setenv("EMBED_PROVIDER", "ollama")
+    monkeypatch.setenv("OLLAMA_EMBED_MODEL", "configured-model")
+    monkeypatch.setattr(ec.OllamaEmbedClient, "_probe_dimensions", lambda self: asked.append(self._model) or 8)
+    client = ec._make_embed_client("ollama/qwen3-embedding:0.6b")
+    assert client.model_name == "ollama/qwen3-embedding:0.6b"      # so the record round-trips
+    ec._make_embed_client("qwen3-embedding:4b")                    # a name chosen in the wizard
+    ec._make_embed_client("text-embedding-3-small")                # a book built on OpenAI
+    ec._make_embed_client(None)
+    assert asked == ["qwen3-embedding:0.6b", "qwen3-embedding:4b", "configured-model", "configured-model"]

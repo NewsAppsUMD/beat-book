@@ -146,11 +146,20 @@ def get_embed_client(model_override: str | None = None) -> EmbedClient:
     return CachingEmbedClient(client) if cache_enabled() else client
 
 
+def _ollama_model_name(name: str | None) -> str | None:
+    """The name Ollama knows a model by. A build record stores a client's
+    `model_name`, which for Ollama is "ollama/<model>"; asking Ollama for
+    that is a 404. A book built on OpenAI embeddings names a model Ollama
+    doesn't have, so the configured model is used instead."""
+    name = (name or "").strip().removeprefix("ollama/")
+    return None if not name or name in OPENAI_KNOWN_DIMS else name
+
+
 def _make_embed_client(model_override: str | None = None) -> EmbedClient:
     provider = get_embed_provider()
     if provider == "ollama":
         host = get_ollama_host()
-        model = model_override or os.environ.get("OLLAMA_EMBED_MODEL", DEFAULT_OLLAMA_EMBED_MODEL)
+        model = _ollama_model_name(model_override) or os.environ.get("OLLAMA_EMBED_MODEL", DEFAULT_OLLAMA_EMBED_MODEL)
         return OllamaEmbedClient(host=host, model=model)  # api_key read from OLLAMA_EMBED_API_KEY
     else:
         api_key = os.environ.get("OPENAI_API_KEY", "")
