@@ -226,6 +226,14 @@ def test_a_declined_write_stops_without_a_book():
     assert any("declined" in text for text in said)
 
 
+def test_narrative_style_asks_for_paragraphs_outside_the_calendar():
+    from agent import STYLE_PRESETS
+    style = STYLE_PRESETS["narrative"]
+    assert "no bullets and no numbered lists" in style and "Calendar & Recurring Events" in style
+    assert "roster of named sources" not in style              # the old wording allowed those lists
+    assert "bullet points" in STYLE_PRESETS["scannable"]       # the other styles keep theirs
+
+
 # ── Research ─────────────────────────────────────────────────────────────────
 
 def _research(tmp_path, monkeypatch, script):

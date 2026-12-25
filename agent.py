@@ -230,9 +230,15 @@ of speech.\
 STYLE_PRESETS = {
     "narrative": """\
 **Writing style.** Write in connected prose, the way a senior reporter would \
-brief a colleague picking up the beat — not as an outline. Use bullets only \
-for genuinely list-shaped content: a roster of named sources, a short list \
-of story ideas, a calendar. Do NOT create per-topic sub-headers like \
+brief a colleague picking up the beat — not as an outline. Every section \
+is paragraphs, including **Key Sources & Players**, **Story Ideas & \
+Angles** and **Reporting Tips**: no bullets and no numbered lists there. \
+Give each source or group of related sources a short paragraph that opens \
+with the name in bold and says who they are and how they figure in the \
+coverage. Give each story idea and each tip its own short paragraph, which \
+may open with a few bold words naming it. The one exception is **Calendar & \
+Recurring Events**, which may be a short list or table of dates. Do NOT \
+create per-topic sub-headers like \
 "What's happening / Key story / Story angles" — let the prose carry the \
 structure. Write complete sentences with concrete subjects and verbs ("The \
 school board voted 6-1 last March to raise property taxes" — not "School \

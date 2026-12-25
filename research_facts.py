@@ -526,32 +526,34 @@ def related_line(markdown: str, section: str, fact: str) -> str:
     """The line in the section that a fact with no usable `after_line` most
     plainly adds to, as text `after_line` accepts; "" if none stands out.
 
-    A line qualifies when it shares two key words with the fact, or one that
-    is in the line's bold lead-in (the person or body a bullet is about).
+    A line qualifies when it shares two key words with the fact, or when its
+    bold lead-in (the person or body a bullet is about) has a name the fact
+    also gives: a word the fact capitalizes.
     Two lines that qualify equally mean no line stands out.
 
-    Only sections that end in a list are searched. There the end of the
-    section is the tail of whichever group of bullets comes last; after
-    closing prose it is a fair place for a new paragraph."""
+    Two shared words count only in a section that ends in a list. There the
+    end of the section is the tail of whichever group of bullets comes last;
+    after closing prose it is a fair place for a new paragraph, so only a
+    line whose lead-in names the fact's subject is chosen."""
     lines = markdown.split("\n")
     bounds = _section_bounds(lines, section)
     words = set(key_words(fact))
     if bounds is None or not words:
         return ""
+    names = set(key_words(" ".join(re.findall(r"\b[A-Z][\w'’-]+", _plain_text(fact)))))
     last = bounds[1] - 1
     while last > bounds[0] and (not lines[last].strip() or _RULE_RE.match(lines[last])):
         last -= 1
-    if not _is_markdown_list_item(lines[last]):
-        return ""
+    ends_in_list = _is_markdown_list_item(lines[last])
     scored = []
     for i in range(bounds[0] + 1, bounds[1]):
         if not _is_placeable(lines[i]):
             continue
         body = re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+", "", lines[i])
         lead = _LEAD_RE.match(body)
-        in_lead = len(words & set(key_words(lead.group(1)))) if lead else 0
+        in_lead = len(names & set(key_words(lead.group(1)))) if lead else 0
         shared = len(words & set(key_words(body)))
-        if shared >= 2 or in_lead:
+        if in_lead or (shared >= 2 and ends_in_list):
             scored.append(((in_lead, shared), i, body))
     if not scored:
         return ""

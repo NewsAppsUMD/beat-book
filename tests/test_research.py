@@ -156,8 +156,11 @@ def test_a_fact_with_no_line_named_goes_with_the_line_it_is_about():
     # "Maryland" leads two bullets, so neither stands out; nor does a fact about something else.
     assert rf.related_line(GROUPED, section, "Maryland has 24 school districts.") == ""
     assert rf.related_line(GROUPED, section, "The comptroller sits on the Board of Public Works.") == ""
-    # After closing prose the end of the section is a fair place, so nothing is chosen.
+    # After closing prose the end of the section is a fair place, unless a lead-in names the subject.
     assert rf.related_line(GROUPED, "Background & Context", "The state commission on the school plan met in 2016.") == ""
+    prose = GROUPED.replace("- **", "**")
+    assert rf.related_line(prose, section, "Moore won a second term in November.").startswith("**Gov. Wes Moore:**")
+    assert rf.related_line(prose, section, "The two chambers have presiding officers.") == ""
     assert rf.related_line(GROUPED, "No such section", speaker) == ""
 
 
