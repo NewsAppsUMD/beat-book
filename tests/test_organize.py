@@ -38,7 +38,7 @@ def test_a_rebuild_with_a_story_added_matches_but_a_different_beat_does_not():
 # ── Source groups in the library ─────────────────────────────────────────────
 
 def test_books_from_the_same_stories_share_a_group(tmp_path, monkeypatch):
-    _, store = isolate(tmp_path, monkeypatch)
+    store = isolate(tmp_path, monkeypatch)
     first = _book(store, source_keys=sg.fingerprint(_stories(10)))
     again = _book(store, "Parks, in depth", source_keys=sg.fingerprint(_stories(11)))
     other = _book(store, "Schools", source_keys=sg.fingerprint(_stories(10, "School")))
@@ -50,7 +50,7 @@ def test_books_from_the_same_stories_share_a_group(tmp_path, monkeypatch):
 
 
 def test_existing_books_are_grouped_from_their_saved_stories(tmp_path, monkeypatch):
-    _, store = isolate(tmp_path, monkeypatch)
+    store = isolate(tmp_path, monkeypatch)
     for i, (title, stories, model) in enumerate([("Parks", _stories(6), "claude-sonnet-4-6"),
                                                  ("Parks again", _stories(6), "claude-sonnet-5-6"),
                                                  ("Schools", _stories(6, "School"), "")]):
@@ -72,7 +72,7 @@ def test_existing_books_are_grouped_from_their_saved_stories(tmp_path, monkeypat
 # ── Folders ──────────────────────────────────────────────────────────────────
 
 def test_folders_are_created_renamed_and_listed_by_name(tmp_path, monkeypatch):
-    _, store = isolate(tmp_path, monkeypatch)
+    store = isolate(tmp_path, monkeypatch)
     z, a = store.create_folder("  Zoning   desk "), store.create_folder("City Hall")
     assert z["name"] == "Zoning desk"
     assert [f["name"] for f in store.list_folders()] == ["City Hall", "Zoning desk"]
@@ -86,7 +86,7 @@ def test_folders_are_created_renamed_and_listed_by_name(tmp_path, monkeypatch):
 
 
 def test_moving_a_book_does_not_mark_it_as_changed(tmp_path, monkeypatch):
-    _, store = isolate(tmp_path, monkeypatch)
+    store = isolate(tmp_path, monkeypatch)
     folder, book = store.create_folder("City Hall"), _book(store)
     moved = store.move_book(book["id"], folder["id"])
     assert moved["folder_id"] == folder["id"] and moved["updated_at"] == book["updated_at"]
@@ -97,7 +97,7 @@ def test_moving_a_book_does_not_mark_it_as_changed(tmp_path, monkeypatch):
 
 
 def test_deleting_a_folder_keeps_its_books(tmp_path, monkeypatch):
-    _, store = isolate(tmp_path, monkeypatch)
+    store = isolate(tmp_path, monkeypatch)
     folder = store.create_folder("City Hall")
     ids = [_book(store, t, folder_id=folder["id"])["id"] for t in ("One", "Two")]
     assert store.delete_folder(folder["id"]) == 2
@@ -107,7 +107,7 @@ def test_deleting_a_folder_keeps_its_books(tmp_path, monkeypatch):
 
 
 def test_a_new_build_is_filed_with_earlier_builds_of_the_same_stories(tmp_path, monkeypatch):
-    _, store = isolate(tmp_path, monkeypatch)
+    store = isolate(tmp_path, monkeypatch)
     hall, desk = store.create_folder("City Hall"), store.create_folder("Desk")
     keys = sg.fingerprint(_stories(8))
     first = _book(store, source_keys=keys, folder_id=hall["id"])
@@ -125,7 +125,7 @@ def test_a_new_build_is_filed_with_earlier_builds_of_the_same_stories(tmp_path, 
 def _client(tmp_path, monkeypatch):
     import app as app_module
     from fastapi.testclient import TestClient
-    _, store = isolate(tmp_path, monkeypatch)
+    store = isolate(tmp_path, monkeypatch)
     monkeypatch.setattr(app_module, "OUTPUT_DIR", tmp_path)
     monkeypatch.setattr(app_module, "job_queue", None)
     monkeypatch.setattr(app_module, "book_jobs", {})

@@ -2,15 +2,17 @@
 
 import asyncio
 
+import build_job
+import stages
 from helpers import PARKS_DRAFT as DRAFT, HashEmbed, LocalWriter, four_story_result, isolate
 
 
 def test_book_builds_without_research_or_an_anthropic_key(tmp_path, monkeypatch):
-    jobs, store = isolate(tmp_path, monkeypatch)
+    store = isolate(tmp_path, monkeypatch)
 
     async def must_not_run(**kw):
         raise AssertionError("web research ran although it was turned off")
-    monkeypatch.setattr(jobs, "run_research_agent", must_not_run)
+    monkeypatch.setattr(stages, "run_research_agent", must_not_run)
 
     rec = store.create_book(title="Parks", desired_stem="parks_beat_book", num_stories=4,
                             num_topics=2, selected_topics=["Parks", "Schools"], style="narrative")
@@ -19,7 +21,7 @@ def test_book_builds_without_research_or_an_anthropic_key(tmp_path, monkeypatch)
     async def emit(ev):
         events.append(ev)
 
-    asyncio.run(jobs.run_generation(rec["id"], four_story_result(), ["Parks", "Schools"], emit,
+    asyncio.run(build_job.run_generation(rec["id"], four_story_result(), ["Parks", "Schools"], emit,
                                     anthropic_key="", embed_client=HashEmbed(), target_words=1000,
                                     chat_provider=LocalWriter(), web_research=False))
     book = store.get_book(rec["id"])
@@ -35,14 +37,14 @@ def test_book_builds_without_research_or_an_anthropic_key(tmp_path, monkeypatch)
 
 
 def test_research_still_needs_the_key(tmp_path, monkeypatch):
-    jobs, store = isolate(tmp_path, monkeypatch)
+    store = isolate(tmp_path, monkeypatch)
     rec = store.create_book(title="Parks", desired_stem="parks_beat_book", num_stories=4,
                             num_topics=2, selected_topics=["Parks"], style="narrative")
 
     async def emit(ev):
         pass
 
-    asyncio.run(jobs.run_generation(rec["id"], four_story_result(), ["Parks"], emit, anthropic_key="",
+    asyncio.run(build_job.run_generation(rec["id"], four_story_result(), ["Parks"], emit, anthropic_key="",
                                     embed_client=HashEmbed(), chat_provider=LocalWriter(), web_research=True))
     book = store.get_book(rec["id"])
     assert book["status"] == "failed" and "web research needs it" in book["error"]

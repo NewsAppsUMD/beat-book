@@ -234,7 +234,7 @@ def test_book_files_served_by_id_and_output_dir_not_mounted(tmp_path, monkeypatc
 # ── Research agent trace and shell ─────────────────────────────────────────
 
 def test_draft_diff_counts_added_lines():
-    from jobs import _draft_diff
+    from build_record import draft_diff as _draft_diff
     d = _draft_diff("# T\n\nA.\n", "# T\n\nA.\n\nB from the web.\n")
     assert d["changed"] and d["lines_added"] == 2 and d["lines_removed"] == 0
     assert "+B from the web." in d["unified_diff"]

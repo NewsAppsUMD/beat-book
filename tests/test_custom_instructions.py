@@ -6,7 +6,9 @@ import json
 
 import pytest
 
+import build_job
 import custom_instructions as ci
+import stages
 from helpers import (CHA_DRAFT, NEW_STORIES, PARKS_DRAFT as DRAFT, FakeBlock as B, FakeStream, HashEmbed,
                      LocalWriter, built_book, fake_http, four_story_result, isolate, update_book)
 
@@ -152,7 +154,7 @@ def test_research_is_told_what_the_reporter_asked_for(tmp_path, monkeypatch):
 
 # ── A build ──────────────────────────────────────────────────────────────────
 
-def _spy_on_steps(monkeypatch, jobs):
+def _spy_on_steps(monkeypatch):
     """Record the instructions the agent and research were given."""
     seen = {}
 
@@ -171,12 +173,12 @@ def _spy_on_steps(monkeypatch, jobs):
         trace.update({"facts_accepted": [], "facts_rejected": []})
         return (sandbox_dir / markdown_filename).read_text()
 
-    monkeypatch.setattr(jobs, "run_agent", agent)
-    monkeypatch.setattr(jobs, "run_research_agent", research)
+    monkeypatch.setattr(stages, "run_agent", agent)
+    monkeypatch.setattr(stages, "run_research_agent", research)
     return seen
 
 
-def _build(jobs, store, tmp_path, **kw):
+def _build(store, tmp_path, **kw):
     rec = store.create_book(title="Parks", desired_stem="parks_beat_book", num_stories=4, num_topics=2,
                             selected_topics=["Parks", "Schools"], style="narrative",
                             **({"custom_instructions": kw["custom_instructions"]} if "custom_instructions" in kw else {}))
@@ -184,7 +186,7 @@ def _build(jobs, store, tmp_path, **kw):
     async def emit(ev):
         pass
 
-    asyncio.run(jobs.run_generation(rec["id"], four_story_result(), ["Parks", "Schools"], emit,
+    asyncio.run(build_job.run_generation(rec["id"], four_story_result(), ["Parks", "Schools"], emit,
                                     anthropic_key="k", embed_client=HashEmbed(), target_words=1000,
                                     chat_provider=LocalWriter(), **kw))
     book = store.get_book(rec["id"])
@@ -192,20 +194,20 @@ def _build(jobs, store, tmp_path, **kw):
 
 
 def test_a_build_passes_the_instructions_to_every_step_and_records_them(tmp_path, monkeypatch):
-    jobs, store = isolate(tmp_path, monkeypatch)
-    seen = _spy_on_steps(monkeypatch, jobs)
-    book, manifest = _build(jobs, store, tmp_path, custom_instructions=ASK)
+    store = isolate(tmp_path, monkeypatch)
+    seen = _spy_on_steps(monkeypatch)
+    book, manifest = _build(store, tmp_path, custom_instructions=ASK)
     assert book["status"] == "ready" and book["custom_instructions"] == ASK
     assert seen["agent"] == ASK and seen["research"] == ASK and seen["agent_web"] is True
-    _build(jobs, store, tmp_path, custom_instructions=ASK, web_research=False)
+    _build(store, tmp_path, custom_instructions=ASK, web_research=False)
     assert seen["agent_web"] is False                       # the writer is told nobody will search
     assert manifest["custom_instructions"] == ASK
 
 
 def test_a_build_without_instructions_makes_the_calls_it_always_did(tmp_path, monkeypatch):
-    jobs, store = isolate(tmp_path, monkeypatch)
-    seen = _spy_on_steps(monkeypatch, jobs)
-    book, manifest = _build(jobs, store, tmp_path)
+    store = isolate(tmp_path, monkeypatch)
+    seen = _spy_on_steps(monkeypatch)
+    book, manifest = _build(store, tmp_path)
     assert not {"instructions", "web_research"} & seen["agent_keys"] and "instructions" not in seen["research_keys"]
     assert "custom_instructions" not in book and manifest["custom_instructions"] == ""
 
@@ -213,11 +215,11 @@ def test_a_build_without_instructions_makes_the_calls_it_always_did(tmp_path, mo
 # ── Updates ──────────────────────────────────────────────────────────────────
 
 def test_an_update_follows_the_instructions_the_book_was_built_with(tmp_path, monkeypatch):
-    jobs, store, book = built_book(tmp_path, monkeypatch)
+    store, book = built_book(tmp_path, monkeypatch)
     store.update_book(book["id"], custom_instructions=ASK)       # as create_book stores them
-    seen = _spy_on_steps(monkeypatch, jobs)
+    seen = _spy_on_steps(monkeypatch)
 
-    update_book(jobs, store.get_book(book["id"]), "stories", NEW_STORIES)
+    update_book(store.get_book(book["id"]), "stories", NEW_STORIES)
     rec = store.get_book(book["id"])
     assert rec["version"] == 2 and rec["update_error"] == ""
     assert seen["agent"] == ASK and "research" not in seen       # adding stories never searches the web
@@ -226,7 +228,7 @@ def test_an_update_follows_the_instructions_the_book_was_built_with(tmp_path, mo
     assert manifest["custom_instructions"] == ASK
 
     seen.clear()
-    update_book(jobs, rec, "research", key="k")
+    update_book(rec, "research", key="k")
     assert seen["research"] == ASK and "agent" not in seen
 
 

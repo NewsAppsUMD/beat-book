@@ -328,7 +328,7 @@ def test_wrap_up_note_goes_on_trailing_user_message_only():
 
 def test_every_web_claim_maps_to_its_quote_and_no_story_claim_is_lost():
     import citation_matcher as cm
-    import jobs
+    import stages
     fact = {"id": 1, "url": "https://www.thecha.org/news/pettigrew", "final_url": "https://www.thecha.org/news/pettigrew",
             "title": "Pettigrew begins", "source_name": "Chicago Housing Authority", "quote": GOOD_QUOTE,
             "text": "Pettigrew began his tenure as CHA chief executive officer on April 20, 2026 (Chicago Housing Authority, Apr 20, 2026).",
@@ -337,7 +337,7 @@ def test_every_web_claim_maps_to_its_quote_and_no_story_claim_is_lost():
     client = HashEmbed()
     index = cm.embed_source_stories([{"title": "t", "content": "The housing authority board met. " * 40}], client)
     entries = cm.markdown_to_beatbook_entries(final, index, client, draft_markdown=DRAFT)
-    counts = jobs.tag_web_facts(entries, {"facts_accepted": [fact]})
+    counts = stages.tag_web_facts(entries, {"facts_accepted": [fact]})
     assert counts == {"quoted": 1, "unverified": 0}
     web = [e for e in entries["entries"] if e.get("provenance") == "web"]
     assert web[0]["web_support"]["quote"] == GOOD_QUOTE
@@ -346,7 +346,7 @@ def test_every_web_claim_maps_to_its_quote_and_no_story_claim_is_lost():
 
 def test_multi_sentence_fact_placed_as_a_bullet_maps_to_its_quote():
     import citation_matcher as cm
-    import jobs
+    import stages
     fact = {"id": 1, "url": "https://chicago.suntimes.com/x", "final_url": "https://chicago.suntimes.com/x",
             "title": "t", "source_name": "Chicago Sun-Times", "quote": "q" * 30,
             "text": "No Republican filed for Cook County Board President this year. She has said it will be her last term (Chicago Sun-Times, Mar 17, 2026).",
@@ -355,7 +355,7 @@ def test_multi_sentence_fact_placed_as_a_bullet_maps_to_its_quote():
     client = HashEmbed()
     index = cm.embed_source_stories([{"title": "t", "content": "The housing authority board met. " * 40}], client)
     entries = cm.markdown_to_beatbook_entries(final, index, client, draft_markdown=DRAFT)
-    assert jobs.tag_web_facts(entries, {"facts_accepted": [fact]}) == {"quoted": 1, "unverified": 0}
+    assert stages.tag_web_facts(entries, {"facts_accepted": [fact]}) == {"quoted": 1, "unverified": 0}
 
 
 # ── Relaxed rules: dates from the page, figure-and-name facts ──────────────

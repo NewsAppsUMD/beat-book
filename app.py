@@ -123,7 +123,8 @@ from egress import egress_summary
 import custom_instructions
 import source_groups
 import store
-from jobs import UPDATE_KINDS, BookJob, generation_worker
+from jobs import BookJob, generation_worker
+from update_job import UPDATE_KINDS
 
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -836,7 +837,7 @@ class CreateBookRequest(BaseModel):
 
 
 class UpdateBookRequest(BaseModel):
-    kind: str                                        # "stories" | "research" (see jobs.UPDATE_KINDS)
+    kind: str                                        # "stories" | "research" (see update_job.UPDATE_KINDS)
     stories: List[StoryIn] = Field(default_factory=list)   # for kind "stories": the stories to add
 
 
