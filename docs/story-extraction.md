@@ -199,6 +199,8 @@ Both layers feed the same preview-UI behavior: the source appears in an "exclude
 
 Documents that fit in a single LLM window (`WINDOW_SIZE = 100_000` chars, roughly 25k tokens) take the simple path: one call, one response, the marker resolver runs against the full text, done. That covers almost every individual news article and most multi-story Word docs.
 
+**One long document is not chunked.** Windows suit a file of many short stories. A single long document, such as a 90-page audit, never fits one: it came back cut off at the window's end, or as fragments titled after its appendices. So a file over `WINDOW_SIZE` is first sorted. `_is_single_document` shows the model the opening, a middle passage and the end (about 20k characters) and asks whether the file is one document or a collection. For one document, the model reads the opening for the title, date, author and type, and the whole text is kept as the body. A collection, or a failed sorting call, takes the windowed path below.
+
 Documents longer than that — a 500-page PDF compendium of a year's coverage, a CMS export rendered to plain text, an `.epub` of an annual report — used to hit a hard truncation. Now they're split into overlapping windows and processed concurrently.
 
 ```

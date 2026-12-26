@@ -1603,6 +1603,85 @@ def _stories_from_payload(
 
 
 
+# A file over WINDOW_SIZE is read in overlapping windows, which suits a file
+# of many short stories. One long document (a 90-page audit) never fits a
+# window: it came back cut off at the window's end, or in fragments. So a
+# long file is first shown to the model in three samples and sorted.
+_KIND_SAMPLE_HEAD = 12_000
+_KIND_SAMPLE_MIDDLE = 4_000
+_KIND_SAMPLE_TAIL = 4_000
+_KIND_SYSTEM = """\
+A reporter uploaded a long file. You are shown its opening, a passage from \
+its middle and its end. Decide which it is:
+
+- single: one document, such as a report, an audit, a court filing, a \
+transcript, a study, a book chapter or one very long article. Its summary \
+page, table of contents, chapters and appendices are parts of the one document.
+- collection: separate items gathered in one file, such as many news \
+stories, a set of press releases, a newsletter digest or an export of posts.
+
+Call classify_document once."""
+_KIND_TOOL = {
+    "name": "classify_document",
+    "description": "Say whether the file is one document or a collection of separate items.",
+    "input_schema": {
+        "type": "object",
+        "properties": {"kind": {"type": "string", "enum": ["single", "collection"]}},
+        "required": ["kind"],
+    },
+}
+
+
+def _is_single_document(text: str, source_label: str, provider: ChatProvider, *, model: str | None = None) -> bool:
+    """Whether a long file is one document. False on any failure, which
+    leaves the file to the windowed path."""
+    middle = len(text) // 2
+    sample = (f"Source label: {source_label}\nLength (chars): {len(text)}\n\n"
+              f"----- OPENING -----\n{text[:_KIND_SAMPLE_HEAD]}\n\n"
+              f"----- MIDDLE -----\n{text[middle:middle + _KIND_SAMPLE_MIDDLE]}\n\n"
+              f"----- END -----\n{text[-_KIND_SAMPLE_TAIL:]}")
+    for rl_attempt in range(RATE_LIMIT_MAX_RETRIES + 1):
+        try:
+            resp = provider.create(
+                model=model or provider.normalize_model,
+                system=_KIND_SYSTEM,
+                messages=[{"role": "user", "content": sample}],
+                tools=[_KIND_TOOL],
+                max_tokens=200,
+                tool_choice={"type": "tool", "name": "classify_document"},
+            )
+        except ChatRateLimitError as e:
+            if rl_attempt >= RATE_LIMIT_MAX_RETRIES:
+                return False
+            time.sleep(cp_retry_pause(rl_attempt, e))
+            continue
+        except ChatProviderError as e:
+            logger.warning("Could not sort %s into document or collection: %s", source_label, e)
+            return False
+        calls = resp.tool_calls
+        return bool(calls) and (calls[0].get("input") or {}).get("kind") == "single"
+    return False
+
+
+def _normalize_whole_document(text: str, chunk_fn, on_progress) -> Tuple[list[Story], bool, str]:
+    """One long document: read its opening for the title, date, author and
+    type, and keep the whole text as the body."""
+    if on_progress:
+        on_progress({"stage": "normalize", "detail": "One long document: reading its opening",
+                     "completed": 0, "total": 1})
+    stories, ok, skip_reason = chunk_fn(text[:WINDOW_SIZE])
+    if on_progress:
+        on_progress({"stage": "normalize", "detail": "Processed 1 of 1 chunk", "completed": 1, "total": 1})
+    if not stories:
+        return stories, ok, skip_reason
+    # The opening can still be registered in pieces (a highlights page, then
+    # the report). The piece with the most text describes the document.
+    whole = max(stories, key=lambda st: len(st.content))
+    whole.content = text.strip()
+    whole.language = _detect_language(whole.content)
+    return [whole], True, skip_reason
+
+
 def normalize(
     text: str,
     source_label: str,
@@ -1616,8 +1695,9 @@ def normalize(
 ) -> Tuple[list[Story], bool, str]:
     """Stage 2. Run extracted text through the chat provider to produce
     structured entries.  Single call for documents that fit in one window;
-    for larger documents fan out into overlapping windows processed
-    concurrently and deduplicate on merge.
+    one long document keeps its whole text; a larger collection of stories
+    fans out into overlapping windows processed concurrently and
+    deduplicated on merge.
 
     Returns (stories, is_news_content, skip_reason).
     """
@@ -1640,6 +1720,18 @@ def normalize(
                 "total": 1,
             })
         return _chunk_fn(text, True)
+
+    if RECORD_SEPARATOR not in text and _is_single_document(text, source_label, provider, model=model):
+        note = (f"This is the opening of one long document of {len(text):,} characters. "
+                "Register the document as a single entry.")
+
+        def _opening_fn(opening: str) -> Tuple[list[Story], bool, str]:
+            return _normalize_chunk(
+                opening, source_label, provider,
+                model=model, link_hint=link_hint, user_hint=f"{user_hint} {note}".strip(),
+                allow_full_doc_fallback=False,
+            )
+        return _normalize_whole_document(text, _opening_fn, on_progress)
 
     chunks = _make_chunks(text)
     truncated = len(chunks) > MAX_CHUNKS
@@ -1801,6 +1893,14 @@ def ingest_file(
             source.extract_error = str(e)
             source.skip_reason = str(e)
             return source
+    except Exception as e:
+        # A damaged file makes the parsing library raise its own error.
+        # Without this, one bad file ended the upload for every file in it.
+        logger.warning("Could not read %s: %s: %s", filename, type(e).__name__, e)
+        source.excluded = True
+        source.extract_error = f"{type(e).__name__}: {e}"
+        source.skip_reason = f"{filename}: the file could not be read. It may be damaged or password-protected."
+        return source
 
     source.char_count = len(text)
     source.truncated = len(text) > MAX_CHUNKS * (WINDOW_SIZE - WINDOW_OVERLAP)
@@ -1901,6 +2001,12 @@ def ingest_url(
             source.excluded = True
             source.extract_error = str(e)
             source.skip_reason = str(e)
+            return source
+        except Exception as e:
+            logger.warning("Could not read %s: %s: %s", url, type(e).__name__, e)
+            source.excluded = True
+            source.extract_error = f"{type(e).__name__}: {e}"
+            source.skip_reason = f"{url}: the page could not be read."
             return source
 
     source.char_count = len(text)

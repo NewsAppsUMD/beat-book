@@ -113,7 +113,7 @@ def log_model_settings() -> None:
 from beatbook.corpus.pipeline import run_pipeline, PipelineResult
 from beatbook.writing.agent import _derive_filename
 from beatbook.writing.prompts import LENGTH_PRESETS, DEFAULT_TARGET_WORDS
-from beatbook.corpus.ingest import ingest_file, ingest_url
+from beatbook.corpus.ingest import IngestedSource, ingest_file, ingest_url
 from beatbook.providers.embed_client import (
     DEFAULT_OLLAMA_EMBED_MODEL,
     get_embed_client,
@@ -170,9 +170,9 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Beat Book Builder", lifespan=lifespan)
 
-# Files-in-flight per /ingest request. Serial so a multi-file upload
-# doesn't multiply concurrent Claude calls against Anthropic's per-tier
-# concurrent-request limit (ingest.py itself runs chunks serially too).
+# Files in flight per /ingest request. Each long file also reads up to
+# NORMALIZE_CONCURRENCY windows at once, so this bounds the Claude calls
+# made against the account's per-minute limits.
 _INGEST_CONCURRENCY = 4
 
 @dataclass
@@ -354,8 +354,20 @@ async def _run_ingest_job(
             })
             return result
 
-    tasks = [run_file(name, raw) for name, raw in buffered_files]
-    tasks += [run_url(u) for u in url_list]
+    async def alone(run, label: str, kind: str):
+        """One source's failure excludes that source, not the whole upload."""
+        try:
+            return await run
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            job.msg_queue.put({"type": "source_done", "source_label": label, "num_entries": 0, "excluded": True})
+            return IngestedSource(source_label=label, kind=kind, excluded=True,
+                                  extract_error=f"{type(e).__name__}: {e}",
+                                  skip_reason=f"{label}: could not be processed ({type(e).__name__}).")
+
+    tasks = [alone(run_file(name, raw), name, "file") for name, raw in buffered_files]
+    tasks += [alone(run_url(u), u, "url") for u in url_list]
 
     try:
         results = await asyncio.gather(*tasks)
