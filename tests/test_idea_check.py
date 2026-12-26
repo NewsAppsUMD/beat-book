@@ -8,7 +8,7 @@ from citation_matcher import embed_source_stories
 from pipeline import PipelineResult
 
 import idea_check as ic
-from test_transparency import HashEmbed
+from helpers import HashEmbed
 
 STORIES = [
     {"title": "Lake funding cut by a third", "date": "2026-06-02",

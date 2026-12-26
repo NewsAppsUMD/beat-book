@@ -1,5 +1,12 @@
 # Beat Book Builder — Changelog
 
+## Session: December 25, 2026 — Test helpers and housekeeping
+
+- The stand-ins that test files borrowed from each other (the fake embedder, the fake Anthropic and HTTP clients, the isolated library, a built book) are in `tests/helpers.py`. No test file imports another.
+- `make test` runs the suite and `make lint` now works from a fresh checkout: both install pytest and pyflakes from `requirements-dev.txt` on first use. Lint covers the tests and the evals too.
+- Lint is clean. The four long-standing warnings (three unused imports, one unused variable) are fixed.
+- No change to how the app behaves.
+
 ## Session: December 25, 2026 — Story ideas already in the coverage
 
 - Addresses issue 19: a book suggested story ideas that its own stories had already done. The agent reads a share of the stories, so it could not know.

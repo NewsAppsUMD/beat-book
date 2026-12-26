@@ -1019,7 +1019,7 @@ async def run_agent(
                 trace.setdefault("refusals", []).append(str(e))
                 await on_message(f"⚠️ The model declined to continue: {e}")
                 return None
-            except ChatServerError as e:
+            except ChatServerError:
                 if rl_attempt >= RATE_LIMIT_MAX_RETRIES:
                     raise
                 pause = min(30.0, 5.0 * (2 ** rl_attempt))

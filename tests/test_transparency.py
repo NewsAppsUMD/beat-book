@@ -2,36 +2,12 @@
 draft-vs-research provenance, agent topic scoping, ingest metadata fixes,
 the Word export, and the per-book file routes."""
 
-import hashlib
 import json
-import re
 
-import numpy as np
 import pytest
 
 import citation_matcher as cm
-
-
-class HashEmbed:
-    """Deterministic bag-of-words embedder: texts sharing words score high."""
-    model_name = "hash-test"
-    dimensions = 256
-    batch_size = 64
-    max_parallel = 1
-
-    def embed(self, texts):
-        out = []
-        for t in texts:
-            v = np.zeros(self.dimensions, dtype=np.float32)
-            for w in re.findall(r"[a-z0-9]+", t.lower()):
-                if len(w) < 3:
-                    continue
-                h = int(hashlib.md5(w.encode()).hexdigest(), 16)
-                v[h % self.dimensions] += 1.0
-            if not v.any():
-                v[0] = 1.0
-            out.append(v.tolist())
-        return out
+from helpers import FakeStream, HashEmbed, fake_http, four_story_result
 
 
 STORIES = [
@@ -134,21 +110,11 @@ def test_sources_file_keeps_ingest_metadata():
 
 # ── Agent scoping ──────────────────────────────────────────────────────────
 
-def _pipeline_result():
-    from pipeline import PipelineResult
-    stories = [{"title": f"Story {i}", "content": f"text about topic {i} council"} for i in range(4)]
-    topics = {"Parks": [0, 1], "Schools": [2, 3]}
-    return PipelineResult(
-        stories=stories, topics=topics,
-        story_topics=[["Parks"], ["Parks"], ["Schools"], ["Schools"]],
-        broad_topics=dict(topics), specific_topics={},
-    )
-
 
 def test_scoped_result_hides_deselected_topics_and_stories():
     from dataclasses import replace
     from agent import execute_local_tool
-    pr = _pipeline_result()
+    pr = four_story_result()
     scoped = replace(pr, topics={"Parks": [0, 1]}, broad_topics={"Parks": [0, 1]},
                      allowed_indices=frozenset({0, 1}))
     assert "Schools" not in execute_local_tool("view_topics", {}, scoped)
@@ -160,7 +126,7 @@ def test_scoped_result_hides_deselected_topics_and_stories():
 
 def test_progress_text_matches_target_rule():
     from agent import _progress_report, _target_for_topic
-    pr = _pipeline_result()
+    pr = four_story_result()
     text, _ = _progress_report(pr, {"Parks"}, set())
     assert "a quarter of the stories" in text and "at most 20" in text
     assert _target_for_topic(7) == 7 and _target_for_topic(30) == 10
@@ -305,18 +271,6 @@ def test_unmatched_reporting_tips_are_guidance_not_unsourced():
     assert out["stats"]["guidance"] == 1 and out["stats"]["unsupported"] == 1
 
 
-class _FakeBlock:
-    def __init__(self, **kw): self.__dict__.update(kw)
-
-
-class _FakeStream:
-    def __init__(self, message): self.message = message
-    def __enter__(self): return self
-    def __exit__(self, *a): return False
-    def __iter__(self): return iter([])
-    def get_final_message(self): return self.message
-
-
 class _FakeClient:
     def __init__(self, message):
         self.requests = []
@@ -324,7 +278,7 @@ class _FakeClient:
         class Messages:
             def stream(self, **kw):
                 outer.requests.append(kw)
-                return _FakeStream(message)
+                return FakeStream(message)
         self.messages = Messages()
         self.beta = type("Beta", (), {"messages": self.messages})()   # the refusal-fallback endpoint
 
@@ -333,7 +287,7 @@ class _FakeClient:
 
 def test_topic_scans_do_not_count_as_reads():
     from agent import _progress_report
-    pr = _pipeline_result()
+    pr = four_story_result()
     text, met = _progress_report(pr, {"Parks", "Schools"}, set())
     assert not met and "does not count" in text
 
@@ -348,21 +302,6 @@ def test_replaced_draft_claims_are_listed():
 
 # ── App-side page fetcher ──────────────────────────────────────────────────
 
-def _fake_http(monkeypatch, routes):
-    """Route page_fetcher's httpx client through a MockTransport."""
-    import httpx
-    import page_fetcher as pf
-    calls = []
-    def handler(request):
-        calls.append(str(request.url))
-        status, headers, body = routes[str(request.url)]
-        return httpx.Response(status, headers=headers, content=body)
-    real = httpx.Client
-    monkeypatch.setattr(pf.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
-    monkeypatch.setattr(pf, "_is_blocked_ip", lambda host: host.startswith("10.") or host == "internal")
-    monkeypatch.setattr(pf, "_firecrawl_available", lambda: False)
-    return calls
-
 
 HTML = b"<html><head><title>CHA Board</title></head><body><p>Jawanza Malone chairs the board. " \
        b"See https://example.org/more for details.</p></body></html>"
@@ -371,7 +310,7 @@ HTML = b"<html><head><title>CHA Board</title></head><body><p>Jawanza Malone chai
 def test_fetcher_caches_repeats_and_limits_urls(tmp_path, monkeypatch):
     import page_fetcher as pf
     monkeypatch.setattr(pf, "CACHE_DIR", tmp_path / "cache")
-    calls = _fake_http(monkeypatch, {"https://thecha.org/board": (200, {"content-type": "text/html"}, HTML)})
+    calls = fake_http(monkeypatch, {"https://thecha.org/board": (200, {"content-type": "text/html"}, HTML)})
     f = pf.PageFetcher(max_fetches=3, seed_text=["The board page is https://thecha.org/board"])
     first = f.fetch("https://thecha.org/board")
     assert first["ok"] and "Jawanza Malone" in first["text"] and "untrusted" in first["text"]
@@ -390,7 +329,7 @@ def test_fetcher_caches_repeats_and_limits_urls(tmp_path, monkeypatch):
 def test_fetcher_blocks_redirects_to_private_addresses(tmp_path, monkeypatch):
     import page_fetcher as pf
     monkeypatch.setattr(pf, "CACHE_DIR", tmp_path / "cache")
-    _fake_http(monkeypatch, {"https://public.org/x": (302, {"location": "http://internal/admin"}, b"")})
+    fake_http(monkeypatch, {"https://public.org/x": (302, {"location": "http://internal/admin"}, b"")})
     f = pf.PageFetcher(max_fetches=3, seed_text=["https://public.org/x"])
     out = f.fetch("https://public.org/x")
     assert not out["ok"] and "private" in out["text"]
@@ -399,7 +338,7 @@ def test_fetcher_blocks_redirects_to_private_addresses(tmp_path, monkeypatch):
 def test_fetcher_enforces_fetch_limit(tmp_path, monkeypatch):
     import page_fetcher as pf
     monkeypatch.setattr(pf, "CACHE_DIR", tmp_path / "cache")
-    _fake_http(monkeypatch, {f"https://a.org/{i}": (200, {"content-type": "text/plain"}, b"page text") for i in range(3)})
+    fake_http(monkeypatch, {f"https://a.org/{i}": (200, {"content-type": "text/plain"}, b"page text") for i in range(3)})
     f = pf.PageFetcher(max_fetches=2, seed_text=[" ".join(f"https://a.org/{i}" for i in range(3))])
     assert f.fetch("https://a.org/0")["ok"] and f.fetch("https://a.org/1")["ok"]
     assert "limit" in f.fetch("https://a.org/2")["text"]
@@ -421,10 +360,8 @@ def test_adding_an_attribution_does_not_make_a_new_claim():
     assert claim["origin"] == "draft" and out["stats"]["research_replaced"] == 0
 
 
-
-
 def test_app_page_is_not_cached_and_version_changes_with_the_frontend(tmp_path, monkeypatch):
-    import os, time
+    import os
     from fastapi.testclient import TestClient
     import app as app_mod
     client = TestClient(app_mod.app)

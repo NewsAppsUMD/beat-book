@@ -1,4 +1,4 @@
-.PHONY: install run dev lint clean help
+.PHONY: install run dev test lint clean help
 
 PYTHON     := python3
 VENV       := .venv
@@ -14,7 +14,8 @@ help:
 	@echo "  install   Create venv and install dependencies"
 	@echo "  run       Start the server (production-style, single worker)"
 	@echo "  dev       Start the server with auto-reload (development)"
-	@echo "  lint      Run pyflakes on all .py files"
+	@echo "  test      Run the test suite (no API calls)"
+	@echo "  lint      Run pyflakes on the code and the tests"
 	@echo "  clean     Remove venv, __pycache__, and .cache"
 
 # ── Setup ─────────────────────────────────────────────────────────────────────
@@ -45,8 +46,20 @@ dev: $(VENV)/bin/activate
 
 # ── Quality ───────────────────────────────────────────────────────────────────
 
-lint: $(VENV)/bin/activate
-	$(VENV)/bin/python -m pyflakes *.py
+# pytest and pyflakes are not app dependencies; installed on first use.
+$(VENV)/.dev-tools: requirements-dev.txt $(VENV)/bin/activate
+	@if command -v uv > /dev/null 2>&1; then \
+	  uv pip install --python $(VENV_PY) -r requirements-dev.txt; \
+	else \
+	  $(PIP) install -r requirements-dev.txt; \
+	fi
+	@touch $(VENV)/.dev-tools
+
+test: $(VENV)/.dev-tools
+	$(VENV_PY) -m pytest tests -q
+
+lint: $(VENV)/.dev-tools
+	$(VENV_PY) -m pyflakes *.py tests/*.py evals/*.py
 
 # ── Cleanup ───────────────────────────────────────────────────────────────────
 

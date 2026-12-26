@@ -1,0 +1,4 @@
+# Tools for working on the code; the app does not need them. `make test` and
+# `make lint` install these on first use.
+pytest==9.1.1
+pyflakes==4.1.0
