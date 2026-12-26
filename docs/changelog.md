@@ -1,5 +1,14 @@
 # Beat Book Builder — Changelog
 
+## Session: December 26, 2026 — The rest of the tidy-up
+
+- **Unused callback removed.** `run_agent` called `on_exploration_done` before the final write; its only caller passed a function that did nothing.
+- **Prompts in their own module.** `beatbook/writing/prompts.py` holds the book structure, the style and length rules and the system prompts. `agent.py` drops from 1,571 lines to 1,240. The 23 recorded scripted agent runs, system prompts included, are identical before and after.
+- **README split.** Setup, a summary, the tech stack and the project structure stay (566 lines to 216). The Ollama guide is `docs/ollama.md` and the walkthrough of the internals is `docs/architecture.md`. Text moved unchanged; links rewritten and checked.
+- **Stylesheet split by area.** `style.css` is now `base.css`, `create.css`, `shell.css` and `reader.css`, cut at its existing banners and loaded in the same order, so the cascade is unchanged.
+- **Two parts out of `reader.js`.** `reader-html.js` holds the helpers that keep no state (escaping, the sanitizer, story text) and `build-record.js` the "How this book was made" timeline. `reader.js` drops from 1,614 lines to 1,091.
+- **Not split: `app.js`.** Its sections share one set of state variables, so cutting it needs a design for sharing that state, not a move.
+
 ## Session: December 26, 2026 — Shared wording must include the outcome word
 
 - A real update of the congressional budget book cited "The annual defense policy bill passed the House but is stalled in the Senate" to a passage about a different bill. The shared words were the beat's common ones (annual, defense, policy, bill, House, Senate); "passed" and "stalled" were missing. The outcome check let it through because the passage reported another approval.

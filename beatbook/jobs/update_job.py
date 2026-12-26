@@ -16,7 +16,7 @@ from beatbook.library import book_loader
 from beatbook.jobs import stages
 from beatbook.library import store
 from beatbook.jobs import update
-from beatbook.writing.agent import revise_target_words
+from beatbook.writing.prompts import revise_target_words
 from beatbook.citations.citation_matcher import claims_in_markdown
 from beatbook.providers.chat_provider import ChatProvider, get_chat_provider
 from beatbook.jobs.egress import egress_summary

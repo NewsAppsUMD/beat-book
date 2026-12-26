@@ -23,7 +23,7 @@ from beatbook.writing import custom_instructions
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from beatbook.writing.agent import section_budgets
+from beatbook.writing.prompts import section_budgets
 from beatbook.citations.claim_evidence import _NOT_NAMES
 from beatbook.research.research_facts import _STOPWORDS, _split_dates, figures_in
 

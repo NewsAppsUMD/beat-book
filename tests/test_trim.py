@@ -2,7 +2,7 @@
 section budgets in the length instruction."""
 
 from beatbook.providers.chat_provider import ChatResponse
-from beatbook.writing import agent
+from beatbook.writing import prompts
 from beatbook.writing import trim
 
 SECTIONS = ["Beat Overview", "Key Topics & Themes", "Key Sources & Players", "Story Ideas & Angles",
@@ -44,9 +44,9 @@ class Selector:
 
 
 def test_length_directive_budgets_each_section():
-    text = agent._length_directive(1000)
+    text = prompts._length_directive(1000)
     assert "Beat Overview about 120" in text and "Key Topics & Themes about 300" in text
-    assert sum(w for _, w in agent.section_budgets(2000)) == 2000
+    assert sum(w for _, w in prompts.section_budgets(2000)) == 2000
 
 
 def test_units_round_trip_and_headings_are_fixed():

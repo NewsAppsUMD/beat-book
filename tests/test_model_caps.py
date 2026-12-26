@@ -226,7 +226,7 @@ def test_a_declined_write_stops_without_a_book():
 
 
 def test_narrative_style_asks_for_paragraphs_outside_the_calendar():
-    from beatbook.writing.agent import STYLE_PRESETS
+    from beatbook.writing.prompts import STYLE_PRESETS
     style = STYLE_PRESETS["narrative"]
     assert "no bullets and no numbered lists" in style and "Calendar & Recurring Events" in style
     assert "roster of named sources" not in style              # the old wording allowed those lists
