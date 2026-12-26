@@ -71,6 +71,18 @@ The 5.6 models always think; there is no off switch. `ANTHROPIC_EFFORT` sets how
 
 Two other things differ on the 5.6 models. They refuse a forced tool call, so the trimming step and the research summary ask for the call in the prompt and keep the draft, or skip the summary, if it doesn't come. And if the model's safety checks decline a request, the API retries it on an older model in the same call; set `ANTHROPIC_REFUSAL_FALLBACK=off` to see the refusal instead. Opus 5.6 needs 30-day data retention on the Anthropic account.
 
+### Test
+
+```bash
+make test           # the test suite; makes no API calls
+```
+
+```bash
+make lint           # pyflakes on the code, the tests and the evals
+```
+
+Both install pytest and pyflakes into `.venv` on first use, from `requirements-dev.txt`.
+
 ### Run
 
 ```bash
@@ -509,6 +521,7 @@ beat-book/
 ├── env_settings.py         # Loads .env and records shell overrides
 ├── claude_client.py        # Shared Anthropic config — models, timeouts, rate-limit backoff
 ├── requirements.txt        # Python dependencies
+├── requirements-dev.txt    # pytest and pyflakes, for `make test` and `make lint`
 ├── Makefile                # install, run, dev, lint, clean
 ├── .env.example            # Template for required API keys
 ├── static/
@@ -519,7 +532,7 @@ beat-book/
 │   └── vendor/marked.min.js# Vendored Markdown renderer
 ├── docs/                   # Architecture deep-dives
 ├── egress.py               # What each stage sends off the machine, from config
-├── tests/                  # pytest suite: install pytest into .venv, then .venv/bin/python -m pytest tests
+├── tests/                  # pytest suite, no API calls: `make test`. Shared stand-ins are in tests/helpers.py
 ├── output/                 # Generated beat books + library.json + sandboxes/ (gitignored)
 └── .cache/                 # Embedding and web page caches (auto-generated)
 ```

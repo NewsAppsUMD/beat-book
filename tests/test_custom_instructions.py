@@ -7,9 +7,8 @@ import json
 import pytest
 
 import custom_instructions as ci
-from test_transparency import HashEmbed, _FakeBlock as B, _FakeStream, _fake_http, _pipeline_result
-from test_update import NEW_STORIES, _built_book, _update
-from test_web_research_toggle import DRAFT, LocalWriter, _isolate
+from helpers import (CHA_DRAFT, NEW_STORIES, PARKS_DRAFT as DRAFT, FakeBlock as B, FakeStream, HashEmbed,
+                     LocalWriter, built_book, fake_http, four_story_result, isolate, update_book)
 
 ASK = "These are audit reports, not news stories. Focus on who decides the funding."
 
@@ -130,9 +129,8 @@ def test_trimming_is_told_what_the_reporter_asked_for():
 
 def test_research_is_told_what_the_reporter_asked_for(tmp_path, monkeypatch):
     import research_agent as ra
-    from test_research import DRAFT as BOOK
-    _fake_http(monkeypatch, {})
-    (tmp_path / "book.md").write_text(BOOK)
+    fake_http(monkeypatch, {})
+    (tmp_path / "book.md").write_text(CHA_DRAFT)
     sent = []
     done = B(stop_reason="tool_use", usage=None, content=[
         B(type="tool_use", id="fin", name=ra.FINALIZE_TOOL_NAME, input={"summary": "No gaps found."})])
@@ -141,7 +139,7 @@ def test_research_is_told_what_the_reporter_asked_for(tmp_path, monkeypatch):
         @staticmethod
         def stream(**kw):
             sent.append(kw)
-            return _FakeStream(done)
+            return FakeStream(done)
 
     monkeypatch.setattr(ra, "Anthropic", lambda **kw: B(messages=Messages, beta=B(messages=Messages)))
     asyncio.run(ra.run_research_agent(tmp_path, "book.md", "key", trace={}, instructions=ASK))
@@ -186,7 +184,7 @@ def _build(jobs, store, tmp_path, **kw):
     async def emit(ev):
         pass
 
-    asyncio.run(jobs.run_generation(rec["id"], _pipeline_result(), ["Parks", "Schools"], emit,
+    asyncio.run(jobs.run_generation(rec["id"], four_story_result(), ["Parks", "Schools"], emit,
                                     anthropic_key="k", embed_client=HashEmbed(), target_words=1000,
                                     chat_provider=LocalWriter(), **kw))
     book = store.get_book(rec["id"])
@@ -194,7 +192,7 @@ def _build(jobs, store, tmp_path, **kw):
 
 
 def test_a_build_passes_the_instructions_to_every_step_and_records_them(tmp_path, monkeypatch):
-    jobs, store = _isolate(tmp_path, monkeypatch)
+    jobs, store = isolate(tmp_path, monkeypatch)
     seen = _spy_on_steps(monkeypatch, jobs)
     book, manifest = _build(jobs, store, tmp_path, custom_instructions=ASK)
     assert book["status"] == "ready" and book["custom_instructions"] == ASK
@@ -205,7 +203,7 @@ def test_a_build_passes_the_instructions_to_every_step_and_records_them(tmp_path
 
 
 def test_a_build_without_instructions_makes_the_calls_it_always_did(tmp_path, monkeypatch):
-    jobs, store = _isolate(tmp_path, monkeypatch)
+    jobs, store = isolate(tmp_path, monkeypatch)
     seen = _spy_on_steps(monkeypatch, jobs)
     book, manifest = _build(jobs, store, tmp_path)
     assert not {"instructions", "web_research"} & seen["agent_keys"] and "instructions" not in seen["research_keys"]
@@ -215,11 +213,11 @@ def test_a_build_without_instructions_makes_the_calls_it_always_did(tmp_path, mo
 # ── Updates ──────────────────────────────────────────────────────────────────
 
 def test_an_update_follows_the_instructions_the_book_was_built_with(tmp_path, monkeypatch):
-    jobs, store, book = _built_book(tmp_path, monkeypatch)
+    jobs, store, book = built_book(tmp_path, monkeypatch)
     store.update_book(book["id"], custom_instructions=ASK)       # as create_book stores them
     seen = _spy_on_steps(monkeypatch, jobs)
 
-    _update(jobs, store.get_book(book["id"]), "stories", NEW_STORIES)
+    update_book(jobs, store.get_book(book["id"]), "stories", NEW_STORIES)
     rec = store.get_book(book["id"])
     assert rec["version"] == 2 and rec["update_error"] == ""
     assert seen["agent"] == ASK and "research" not in seen       # adding stories never searches the web
@@ -228,7 +226,7 @@ def test_an_update_follows_the_instructions_the_book_was_built_with(tmp_path, mo
     assert manifest["custom_instructions"] == ASK
 
     seen.clear()
-    _update(jobs, rec, "research", key="k")
+    update_book(jobs, rec, "research", key="k")
     assert seen["research"] == ASK and "agent" not in seen
 
 
@@ -237,12 +235,12 @@ def test_an_update_follows_the_instructions_the_book_was_built_with(tmp_path, mo
 def _client(tmp_path, monkeypatch):
     import app as app_module
     from fastapi.testclient import TestClient
-    _isolate(tmp_path, monkeypatch)
+    isolate(tmp_path, monkeypatch)
     monkeypatch.setattr(app_module, "OUTPUT_DIR", tmp_path)
     monkeypatch.setattr(app_module, "job_queue", None)
     jobs_made = {}
     monkeypatch.setattr(app_module, "book_jobs", jobs_made)
-    app_module.sessions["s1"] = app_module.SessionData(pipeline_result=_pipeline_result())
+    app_module.sessions["s1"] = app_module.SessionData(pipeline_result=four_story_result())
     return TestClient(app_module.app), app_module, jobs_made
 
 

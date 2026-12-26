@@ -228,7 +228,7 @@ def test_near_cutoff_passage_with_only_common_words_is_not_cited():
 
 
 def test_matcher_keeps_near_candidates_only_for_unmatched_claims(monkeypatch):
-    from test_transparency import HashEmbed
+    from helpers import HashEmbed
     idx = cm.embed_source_stories([{"article_id": s["article_id"], "title": s["title"], "content": s["content"]}
                                    for s in STORIES], HashEmbed())
     monkeypatch.setattr(cm, "_calibrate_threshold", lambda *a, **k: {"threshold": 0.99, "raw_threshold": 0.99,

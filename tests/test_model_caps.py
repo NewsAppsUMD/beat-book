@@ -8,8 +8,7 @@ import pytest
 import model_caps
 from chat_provider import AnthropicChatProvider, ChatRefusedError, ChatResponse
 from pipeline import PipelineResult
-from test_research import DRAFT
-from test_transparency import _FakeBlock as B, _FakeStream, _fake_http
+from helpers import CHA_DRAFT as DRAFT, FakeBlock as B, FakeStream, fake_http
 
 TOOL = {"name": "remove_units", "description": "Name the units to remove.",
         "input_schema": {"type": "object",
@@ -85,7 +84,7 @@ def _provider(message):
             @staticmethod
             def stream(**kw):
                 seen.append((name, kw))
-                return _FakeStream(message)
+                return FakeStream(message)
         return Messages
 
     provider._client = B(messages=endpoint("messages"), beta=B(messages=endpoint("beta")))
@@ -238,7 +237,7 @@ def test_narrative_style_asks_for_paragraphs_outside_the_calendar():
 
 def _research(tmp_path, monkeypatch, script):
     import research_agent as ra
-    _fake_http(monkeypatch, {})
+    fake_http(monkeypatch, {})
     (tmp_path / "book.md").write_text(DRAFT)
     sent = []
 
@@ -247,7 +246,7 @@ def _research(tmp_path, monkeypatch, script):
             @staticmethod
             def stream(**kw):
                 sent.append((name, kw))
-                return _FakeStream(script[min(len(sent) - 1, len(script) - 1)])
+                return FakeStream(script[min(len(sent) - 1, len(script) - 1)])
         return Messages
 
     monkeypatch.setattr(ra, "Anthropic", lambda **kw: B(messages=endpoint("messages"),

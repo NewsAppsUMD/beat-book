@@ -8,31 +8,13 @@ import json
 import pytest
 
 import research_facts as rf
-from test_transparency import HashEmbed, _FakeBlock as B, _FakeStream, _fake_http
+from helpers import CHA_DRAFT as DRAFT, GOOD_QUOTE, FakeBlock as B, FakeStream, HashEmbed, fake_http
 
 PAGE = ("Keith Pettigrew officially began his tenure as Chief Executive Officer of the Chicago "
         "Housing Authority on April 20, 2026. A native of Washington, D.C., Pettigrew grew up in "
         "public housing at Barry Farm. He previously led the Alexandria Redevelopment and Housing "
         "Authority, where the vacancy rate stayed below 3 percent and the agency issued 4,000 "
         "vouchers in six months.")
-
-DRAFT = """# CHA Beat Book
-
-## Beat Overview
-
-The Chicago Housing Authority is run by a board appointed by the mayor.
-
-## Key Sources & Players
-
-- **Keith Pettigrew** — CEO of the Chicago Housing Authority, appointed over the mayor's objection.
-- **Matthew Brewer** — former board chair who certified the appointment.
-
-## Calendar & Recurring Events
-
-| When | What |
-|---|---|
-| Monthly | CHA board meeting at agency headquarters |
-"""
 
 
 # ── check_fact ─────────────────────────────────────────────────────────────
@@ -239,15 +221,13 @@ def test_the_prompt_states_the_search_and_fetch_limits():
 
 # ── The agent loop ─────────────────────────────────────────────────────────
 
-GOOD_QUOTE = "Keith Pettigrew officially began his tenure as Chief Executive Officer of the Chicago Housing Authority on April 20, 2026."
-
 
 def _run(tmp_path, monkeypatch, script, draft=DRAFT):
     import research_agent as ra
     import page_fetcher as pf
     monkeypatch.setattr(pf, "CACHE_DIR", tmp_path / "cache")
     html = f"<html><head><title>Pettigrew begins | Chicago Housing Authority</title></head><body><p>{PAGE}</p></body></html>".encode()
-    calls = _fake_http(monkeypatch, {"https://www.thecha.org/news/pettigrew": (200, {"content-type": "text/html"}, html)})
+    calls = fake_http(monkeypatch, {"https://www.thecha.org/news/pettigrew": (200, {"content-type": "text/html"}, html)})
     (tmp_path / "book.md").write_text(draft)
     sent = []
 
@@ -256,7 +236,7 @@ def _run(tmp_path, monkeypatch, script, draft=DRAFT):
             @staticmethod
             def stream(**kw):
                 sent.append(kw)
-                return _FakeStream(script[min(len(sent) - 1, len(script) - 1)])
+                return FakeStream(script[min(len(sent) - 1, len(script) - 1)])
 
         class beta:                 # models with a refusal fallback use the beta endpoint
             pass
@@ -403,8 +383,6 @@ def test_table_rule_still_needs_every_name_and_figure():
         "Preckwinkle and Reilly traded accusations about property tax delays all spring.", quote, RESULTS_PAGE)
 
 
-
-
 # ── Excerpted quotes, extraction spacing, subsections, URL dates ───────────
 
 ARTICLE = ("Nicholson had won 62% of the vote to Steele's 38%, with 96% of precincts reporting. "
@@ -459,7 +437,6 @@ def test_facts_can_go_under_a_subsection():
     assert lines.index("Nicholson won 62% (WBEZ, Mar 17, 2026).") > lines.index("Steele lost her primary.")
     why = rf.find_placement(draft, "Budget", "")
     assert "Subsections: Board of Review Elections; Stadium Fight" in why
-
 
 
 # ── Dates must come from the quote, or follow from it ──────────────────────
