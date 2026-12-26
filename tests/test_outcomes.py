@@ -1,7 +1,7 @@
 """Tests for the outcome check: a claim that someone won, lost, was
 acquitted or was denied needs a citation that reports it happened."""
 
-import claim_evidence as ce
+from beatbook.citations import claim_evidence as ce
 
 PREVIEW = ("Longtime Cook County Board President Toni Preckwinkle faces off Tuesday in the Democratic "
            "primary against veteran Chicago Ald. Brendan Reilly. She's running for a fifth, four-year "
@@ -84,7 +84,7 @@ def test_missing_outcome_is_found_elsewhere_in_the_stories():
 
 
 def test_anchor_evidence_requires_the_outcome():
-    import citation_matcher as cm
+    from beatbook.citations import citation_matcher as cm
     # Filler stories, so Fioretti is in few enough of them to be distinctive.
     filler = [{"article_id": f"filler-{i}", "content": "The county board met and adjourned. " * 5}
               for i in range(4)]
@@ -104,7 +104,7 @@ def test_anchor_evidence_requires_the_outcome():
 def test_word_export_names_the_outcome():
     import io
     from docx import Document
-    from app import _markdown_to_docx
+    from beatbook.app import _markdown_to_docx
     entries = [{"content": "Preckwinkle turned back Reilly.", "passthrough": False, "kind": "sentence",
                 "provenance": "unsupported", "supports": [], "unsourced_reason": "outcome_not_stated",
                 "outcome_not_stated": ["turned back"]}]
@@ -188,7 +188,7 @@ def test_election_evidence_must_name_the_claims_person():
 def test_word_export_quotes_the_contradicting_sentence():
     import io
     from docx import Document
-    from app import _markdown_to_docx
+    from beatbook.app import _markdown_to_docx
     entries = [{"content": "Steele won the primary.", "passthrough": False, "kind": "sentence",
                 "provenance": "unsupported", "supports": [], "unsourced_reason": "contradicted",
                 "contradicted_by": {"article_title": "Primary results", "article_date": "2026-03-18",

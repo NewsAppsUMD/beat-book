@@ -27,7 +27,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Optional, Protocol
 
-import model_caps
+from beatbook.providers import model_caps
 
 
 RATE_LIMIT_MAX_RETRIES = 8
@@ -154,7 +154,7 @@ class AnthropicChatProvider:
 
     def __init__(self, api_key: str | None = None):
         from anthropic import Anthropic
-        from claude_client import (
+        from beatbook.providers.claude_client import (
             CHAT_TIMEOUT_SECONDS,
             CHAT_MAX_RETRIES,
             ANTHROPIC_SEMAPHORE,

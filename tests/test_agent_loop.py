@@ -7,9 +7,9 @@ import asyncio
 
 import pytest
 
-import agent
-from chat_provider import ChatConnectionError, ChatRateLimitError, ChatResponse, ChatServerError
-from pipeline import PipelineResult
+from beatbook.writing import agent
+from beatbook.providers.chat_provider import ChatConnectionError, ChatRateLimitError, ChatResponse, ChatServerError
+from beatbook.corpus.pipeline import PipelineResult
 
 
 def _result():

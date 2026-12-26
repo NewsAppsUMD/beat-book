@@ -29,7 +29,7 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
-from research_facts import locate_quote, normalize_for_quote
+from beatbook.research.research_facts import locate_quote, normalize_for_quote
 
 SECTION_RE = re.compile(r"story\s+ideas|ideas\s*(?:&|and)\s*angles", re.I)
 CANDIDATE_STORIES = 3        # closest stories shown to the model for each idea

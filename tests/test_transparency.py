@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-import citation_matcher as cm
+from beatbook.citations import citation_matcher as cm
 from helpers import FakeStream, HashEmbed, fake_http, four_story_result
 
 
@@ -113,7 +113,7 @@ def test_sources_file_keeps_ingest_metadata():
 
 def test_scoped_result_hides_deselected_topics_and_stories():
     from dataclasses import replace
-    from agent import execute_local_tool
+    from beatbook.writing.agent import execute_local_tool
     pr = four_story_result()
     scoped = replace(pr, topics={"Parks": [0, 1]}, broad_topics={"Parks": [0, 1]},
                      allowed_indices=frozenset({0, 1}))
@@ -125,7 +125,7 @@ def test_scoped_result_hides_deselected_topics_and_stories():
 
 
 def test_progress_text_matches_target_rule():
-    from agent import _progress_report, _target_for_topic
+    from beatbook.writing.agent import _progress_report, _target_for_topic
     pr = four_story_result()
     text, _ = _progress_report(pr, {"Parks"}, set())
     assert "a quarter of the stories" in text and "at most 20" in text
@@ -133,7 +133,7 @@ def test_progress_text_matches_target_rule():
 
 
 def test_read_budget_scales_with_the_corpus_and_is_capped():
-    from agent import read_targets
+    from beatbook.writing.agent import read_targets
     # One broad topic of 73 stories: a quarter of them, not the old cap of 10.
     assert read_targets({"Immigration": list(range(73))}) == {"Immigration": 19}
     # Nine small topics would have asked for about 40 reads; capped at 20,
@@ -154,7 +154,7 @@ def test_read_budget_scales_with_the_corpus_and_is_capped():
 # ── Ingest metadata ────────────────────────────────────────────────────────
 
 def test_numeric_wordpress_author_is_dropped_and_tags_kept():
-    from ingest import _map_json_item
+    from beatbook.corpus.ingest import _map_json_item
     wp = {"title": {"rendered": "Budget passes"},
           "content": {"rendered": "<p>" + "The council passed the budget. " * 5 + "</p>"},
           "author": 23, "tags": [3261, 887], "link": "https://streetcarsuburbs.news/x"}
@@ -175,7 +175,7 @@ def test_docx_keeps_cited_bullets_as_bullets():
     pytest.importorskip("docx")
     import io
     from docx import Document
-    from app import _markdown_to_docx
+    from beatbook.app import _markdown_to_docx
     support = {"article_id": "story-1", "article_title": "School board hires superintendent",
                "passage_offset": 0, "passage_length": 10, "passage_text": "x"}
     entries = [
@@ -194,7 +194,7 @@ def test_docx_keeps_cited_bullets_as_bullets():
 # ── Egress ────────────────────────────────────────────────────────────────
 
 def test_egress_plan_reflects_local_providers(monkeypatch):
-    import egress
+    from beatbook.jobs import egress
     monkeypatch.setenv("CHAT_PROVIDER", "ollama")
     monkeypatch.setenv("OLLAMA_CHAT_HOST", "http://localhost:11434")
     monkeypatch.setenv("EMBED_PROVIDER", "ollama")
@@ -212,8 +212,8 @@ def test_egress_plan_reflects_local_providers(monkeypatch):
 
 def test_book_files_served_by_id_and_output_dir_not_mounted(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
-    import app as app_mod
-    import store
+    from beatbook import app as app_mod
+    from beatbook.library import store
     monkeypatch.setattr(app_mod, "OUTPUT_DIR", tmp_path)
     monkeypatch.setattr(store, "LIBRARY_PATH", tmp_path / "library.json", raising=False)
     monkeypatch.setattr(store, "OUTPUT_DIR", tmp_path, raising=False)
@@ -234,7 +234,7 @@ def test_book_files_served_by_id_and_output_dir_not_mounted(tmp_path, monkeypatc
 # ── Research agent trace and shell ─────────────────────────────────────────
 
 def test_draft_diff_counts_added_lines():
-    from build_record import draft_diff as _draft_diff
+    from beatbook.jobs.build_record import draft_diff as _draft_diff
     d = _draft_diff("# T\n\nA.\n", "# T\n\nA.\n\nB from the web.\n")
     assert d["changed"] and d["lines_added"] == 2 and d["lines_removed"] == 0
     assert "+B from the web." in d["unified_diff"]
@@ -286,7 +286,7 @@ class _FakeClient:
 # ── Shell confinement, dedupe, reads, web basis ────────────────────────────
 
 def test_topic_scans_do_not_count_as_reads():
-    from agent import _progress_report
+    from beatbook.writing.agent import _progress_report
     pr = four_story_result()
     text, met = _progress_report(pr, {"Parks", "Schools"}, set())
     assert not met and "does not count" in text
@@ -308,7 +308,7 @@ HTML = b"<html><head><title>CHA Board</title></head><body><p>Jawanza Malone chai
 
 
 def test_fetcher_caches_repeats_and_limits_urls(tmp_path, monkeypatch):
-    import page_fetcher as pf
+    from beatbook.research import page_fetcher as pf
     monkeypatch.setattr(pf, "CACHE_DIR", tmp_path / "cache")
     calls = fake_http(monkeypatch, {"https://thecha.org/board": (200, {"content-type": "text/html"}, HTML)})
     f = pf.PageFetcher(max_fetches=3, seed_text=["The board page is https://thecha.org/board"])
@@ -327,7 +327,7 @@ def test_fetcher_caches_repeats_and_limits_urls(tmp_path, monkeypatch):
 
 
 def test_fetcher_blocks_redirects_to_private_addresses(tmp_path, monkeypatch):
-    import page_fetcher as pf
+    from beatbook.research import page_fetcher as pf
     monkeypatch.setattr(pf, "CACHE_DIR", tmp_path / "cache")
     fake_http(monkeypatch, {"https://public.org/x": (302, {"location": "http://internal/admin"}, b"")})
     f = pf.PageFetcher(max_fetches=3, seed_text=["https://public.org/x"])
@@ -336,7 +336,7 @@ def test_fetcher_blocks_redirects_to_private_addresses(tmp_path, monkeypatch):
 
 
 def test_fetcher_enforces_fetch_limit(tmp_path, monkeypatch):
-    import page_fetcher as pf
+    from beatbook.research import page_fetcher as pf
     monkeypatch.setattr(pf, "CACHE_DIR", tmp_path / "cache")
     fake_http(monkeypatch, {f"https://a.org/{i}": (200, {"content-type": "text/plain"}, b"page text") for i in range(3)})
     f = pf.PageFetcher(max_fetches=2, seed_text=[" ".join(f"https://a.org/{i}" for i in range(3))])
@@ -363,7 +363,7 @@ def test_adding_an_attribution_does_not_make_a_new_claim():
 def test_app_page_is_not_cached_and_version_changes_with_the_frontend(tmp_path, monkeypatch):
     import os
     from fastapi.testclient import TestClient
-    import app as app_mod
+    from beatbook import app as app_mod
     client = TestClient(app_mod.app)
     assert client.get("/").headers["cache-control"] == "no-cache"
     v1 = client.get("/api/version").json()["frontend"]

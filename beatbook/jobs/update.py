@@ -24,9 +24,9 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import numpy as np
 
-from citation_matcher import _claim_key, _segment_markdown, claims_in_markdown
-from ingest import dedup_key_for
-from pipeline import PipelineResult, _load_or_embed, _story_to_text
+from beatbook.citations.citation_matcher import _claim_key, _segment_markdown, claims_in_markdown
+from beatbook.corpus.ingest import dedup_key_for
+from beatbook.corpus.pipeline import PipelineResult, _load_or_embed, _story_to_text
 
 # Where a new story goes when no existing topic is close enough.
 NEW_MATERIAL_TOPIC = "New material"

@@ -21,8 +21,8 @@ def _tool_call(name, args):
 
 
 def _run(tmp_path, monkeypatch, chat_script, env=None, page=PAGE):
-    import page_fetcher as pf
-    import research_agent as ra
+    from beatbook.research import page_fetcher as pf
+    from beatbook.research import research_agent as ra
     env = {"RESEARCH_PROVIDER": "ollama", "OLLAMA_CHAT_HOST": "http://ollama.test",
            "OLLAMA_CHAT_MODEL": "glm-5.3:cloud", "OLLAMA_API_KEY": "test-key",
            "OLLAMA_SEARCH_HOST": "http://search.test", **(env or {})}
@@ -96,14 +96,14 @@ def test_ollama_research_searches_fetches_and_checks_quotes(tmp_path, monkeypatc
 
 
 def test_ollama_pages_are_shown_in_smaller_pieces(tmp_path, monkeypatch):
-    import research_agent as ra
+    from beatbook.research import research_agent as ra
     out, trace, calls = _run(tmp_path, monkeypatch, SCRIPT, page=PAGE * 400)
     tool_msgs = [m for m in calls["chat"][2]["messages"] if m["role"] == "tool"]
     assert tool_msgs and len(tool_msgs[-1]["content"]) <= ra.OLLAMA_MAX_SHOWN_CHARS + 1000
 
 
 def test_without_a_search_key_research_runs_without_search(tmp_path, monkeypatch):
-    import research_agent as ra
+    from beatbook.research import research_agent as ra
     monkeypatch.setenv("RESEARCH_PROVIDER", "ollama")
     monkeypatch.delenv("OLLAMA_API_KEY", raising=False)
     monkeypatch.delenv("OLLAMA_SEARCH_API_KEY", raising=False)
@@ -112,7 +112,7 @@ def test_without_a_search_key_research_runs_without_search(tmp_path, monkeypatch
 
 
 def test_anthropic_stays_the_default(monkeypatch):
-    import research_agent as ra
+    from beatbook.research import research_agent as ra
     monkeypatch.delenv("RESEARCH_PROVIDER", raising=False)
     assert ra.research_provider() == {"provider": "anthropic", "model": ra.model_caps.research_model(), "search": "anthropic"}
     assert ra.build_tools()[0]["type"] == "web_search_20260209"
@@ -138,7 +138,7 @@ def test_model_prose_is_not_sent_back_to_ollama(tmp_path, monkeypatch):
 
 def _chat_body(monkeypatch, env, replies):
     """Send one request through OllamaChatProvider with a scripted server."""
-    import chat_provider as cp
+    from beatbook.providers import chat_provider as cp
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     sent = []
@@ -183,7 +183,7 @@ def test_think_is_off_by_default(monkeypatch):
 def test_turn_at_the_output_limit_without_a_tool_call_gets_a_firm_nudge(tmp_path, monkeypatch):
     script = [{"content": "Let me deliberate at great length..."},       # ends at the limit
               {"content": "", "tool_calls": [_tool_call("finalize_research", {"summary": "Nothing to add."})]}]
-    import research_agent as ra
+    from beatbook.research import research_agent as ra
     real_ask = ra._OllamaBackend.ask
     calls = {"n": 0}
 
@@ -199,8 +199,8 @@ def test_turn_at_the_output_limit_without_a_tool_call_gets_a_firm_nudge(tmp_path
 
 
 def test_research_can_run_on_a_local_ollama_while_writing_uses_the_cloud(monkeypatch):
-    import egress
-    import research_agent as ra
+    from beatbook.jobs import egress
+    from beatbook.research import research_agent as ra
     monkeypatch.setenv("RESEARCH_PROVIDER", "ollama")
     monkeypatch.setenv("CHAT_PROVIDER", "ollama")
     monkeypatch.setenv("OLLAMA_CHAT_HOST", "https://ollama.com")
@@ -250,7 +250,7 @@ def test_ollama_quotes_by_pointing_at_numbered_sentences(tmp_path, monkeypatch):
 
 
 def test_pointed_sentences_join_like_an_excerpt():
-    import research_agent as ra
+    from beatbook.research import research_agent as ra
     s = ["First sentence here.", "Second one follows.", "A third is apart.", "Fourth.", "Fifth."]
     assert ra._quote_from_sentences([2, 1], s) == ("First sentence here. Second one follows.", "")
     assert ra._quote_from_sentences([1, 3], s) == ("First sentence here. … A third is apart.", "")
@@ -259,6 +259,6 @@ def test_pointed_sentences_join_like_an_excerpt():
 
 
 def test_claude_keeps_typed_quotes():
-    import research_agent as ra
+    from beatbook.research import research_agent as ra
     submit = next(t for t in ra.build_tools("anthropic") if t["name"] == "submit_fact")
     assert "quote" in submit["input_schema"]["required"] and "sentences" not in submit["input_schema"]["properties"]

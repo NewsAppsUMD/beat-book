@@ -1,12 +1,12 @@
 # The research agent: turning a draft beat book into a living one
 
-> **Superseded (September 2026).** This describes the first research design, in which the agent edited the beat book with a shell and a text editor. It was replaced by a quoted-facts design: the agent submits each fact with a verbatim quote from a page it fetched, and the app checks the quote and inserts the fact. See "How web research works" in the README, `research_facts.py`, and `evals/research_eval.py`.
+> **Superseded (September 2026).** This describes the first research design, in which the agent edited the beat book with a shell and a text editor. It was replaced by a quoted-facts design: the agent submits each fact with a verbatim quote from a page it fetched, and the app checks the quote and inserts the fact. See "How web research works" in the README, `beatbook/research/research_facts.py`, and `evals/research_eval.py`.
 
 The first agent builds a beat book using only the reporter's own coverage. That's comprehensive, but nothing in it is newer than the latest story in the corpus. If the most recent piece on Chicago immigration enforcement is from December and the reporter is reading the book in May, the agency has new leadership, the lawsuit has progressed, the funding picture has shifted, and the document is stale.
 
 The research agent is the second pass. It takes the draft markdown the first agent produced, drops it into a private working directory, and rewrites it in place using a mix of web search, web fetch, ad-hoc Python, and at least one custom-written scraper. The output is a richer document with current-state context, named officials, recent legal developments, demographic numbers, and primary-source URLs the reporter should bookmark. The original draft is preserved alongside the revision in case the agent's revision goes off the rails.
 
-This is `research_agent.py`. The rest of this post is how it's built and why each piece is there.
+This is `beatbook/research/research_agent.py`. The rest of this post is how it's built and why each piece is there.
 
 ## Where it sits in the pipeline
 
@@ -184,7 +184,7 @@ The loop is bounded everywhere:
 - **20,000-character output cap on bash.** Already discussed.
 - **`stop_reason` handling.** The loop dispatches on `end_turn` (we're done), `pause_turn` (server paused a long server-tool turn — resume by re-sending), `max_tokens` (output budget exhausted — nudge the model to continue), `tool_use` (run the requested tools and continue), and anything else (bail out rather than loop).
 
-If anything blows up — an exception in the Anthropic SDK, a sandbox path violation, a transient API error — the surrounding try/except in `app.py` catches it, reports the failure to the reporter, and proceeds with the un-revised draft. No half-finished revision can break the citation matcher; no failure here can break the user's session.
+If anything blows up — an exception in the Anthropic SDK, a sandbox path violation, a transient API error — the surrounding try/except in `beatbook/app.py` catches it, reports the failure to the reporter, and proceeds with the un-revised draft. No half-finished revision can break the citation matcher; no failure here can break the user's session.
 
 ## The "finalize" sentinel
 

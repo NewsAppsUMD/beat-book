@@ -5,9 +5,9 @@ import json
 
 import pytest
 
-import book_loader
-import stages
-import update_job
+from beatbook.library import book_loader
+from beatbook.jobs import stages
+from beatbook.jobs import update_job
 from helpers import (CHA_DRAFT, GOOD_QUOTE, NEW_STORIES, PARKS_DRAFT as DRAFT, HashEmbed, LocalWriter, built_book,
                      update_book)
 
@@ -115,15 +115,15 @@ def test_an_interrupted_update_leaves_the_book_ready(tmp_path, monkeypatch):
 
 
 def test_store_and_app_agree_on_a_books_files():
-    import app
-    import store
+    from beatbook import app
+    from beatbook.library import store
     assert {suffix for suffix, _ in app._BOOK_FILES.values()} == set(store.FILE_SUFFIXES)
 
 
 # ── update: merging stories ──────────────────────────────────────────────────
 
-import update
-from pipeline import PipelineResult
+from beatbook.jobs import update
+from beatbook.corpus.pipeline import PipelineResult
 
 
 def _story(title, content="", link=""):
@@ -246,7 +246,7 @@ def test_with_no_candidate_topics_everything_is_new_material():
 
 
 def test_ingest_dedup_key_still_matches_for_stories():
-    import ingest
+    from beatbook.corpus import ingest
     s = ingest.Story(title="Mayor  Resigns", content="Body text here")
     assert ingest._dedup_key(s) == ingest.dedup_key_for("mayor resigns", "body text here")
 
@@ -317,8 +317,8 @@ def test_title_is_restored_when_the_model_rewords_it():
 def _revise_run(first_write, retry_write, **kw):
     """Run the agent in revise mode with a scripted provider. Returns what it
     handed to on_beat_book, the trace, and every request the provider saw."""
-    from agent import run_agent
-    from chat_provider import ChatResponse
+    from beatbook.writing.agent import run_agent
+    from beatbook.providers.chat_provider import ChatResponse
 
     pr = PipelineResult(
         stories=[{"title": "Old", "content": "old story"}, {"title": "Lake cut", "content": "Lake funding was cut. " * 20}],
@@ -393,11 +393,11 @@ def test_a_retry_that_is_no_better_is_not_used():
 
 # ── research: facts an earlier run already added ─────────────────────────────
 
-import research_facts as rf
+from beatbook.research import research_facts as rf
 
 
 def _desk_with(prior):
-    from research_agent import FactDesk
+    from beatbook.research.research_agent import FactDesk
     url = "https://example.com/indiana"
     page = ("Indiana will issue a bond to pay for the construction, as it had for the Indianapolis "
             "Colts' Lucas Oil Stadium, which will be paid off by a 12% admission tax and a "
@@ -442,7 +442,7 @@ def test_earlier_facts_are_not_inserted_a_second_time():
 
 
 def test_the_refresh_note_reaches_the_prompt():
-    import research_agent as ra
+    from beatbook.research import research_agent as ra
     assert "This is a refresh" in ra.REFRESH_NOTE and "Don't add those facts again" in ra.REFRESH_NOTE
 
 
@@ -662,7 +662,7 @@ def test_a_refresh_that_finds_nothing_leaves_the_book_alone(tmp_path, monkeypatc
 # ── POST /books/{id}/updates ─────────────────────────────────────────────────
 
 def _client(tmp_path, monkeypatch):
-    import app as app_module
+    from beatbook import app as app_module
     from fastapi.testclient import TestClient
     store, book = built_book(tmp_path, monkeypatch)
     monkeypatch.setattr(app_module, "OUTPUT_DIR", tmp_path)
@@ -713,7 +713,7 @@ def test_versions_are_listed_and_served(tmp_path, monkeypatch):
     store, book = built_book(tmp_path, monkeypatch)
     _scripted_agent(monkeypatch, lambda md: md + "- Ask who cut the lake funding in June.\n")
     update_book(book, "stories", NEW_STORIES)
-    import app as app_module
+    from beatbook import app as app_module
     from fastapi.testclient import TestClient
     monkeypatch.setattr(app_module, "OUTPUT_DIR", tmp_path)
     client = TestClient(app_module.app)
@@ -729,14 +729,14 @@ def test_versions_are_listed_and_served(tmp_path, monkeypatch):
 # ── the worker ───────────────────────────────────────────────────────────────
 
 def _run_worker(monkeypatch, tmp_path, job):
-    import jobs
-    import store
+    from beatbook.jobs import worker
+    from beatbook.library import store
     monkeypatch.setattr(store, "OUTPUT_DIR", tmp_path)
     monkeypatch.setattr(store, "LIBRARY_PATH", tmp_path / "library.json")
 
     async def go():
         queue, table = asyncio.Queue(), {job.book_id: job}
-        task = asyncio.create_task(jobs.generation_worker(queue, table))
+        task = asyncio.create_task(worker.generation_worker(queue, table))
         await queue.put(job.book_id)
         await asyncio.wait_for(queue.join(), timeout=5)
         task.cancel()
@@ -746,27 +746,27 @@ def _run_worker(monkeypatch, tmp_path, job):
 
 
 def test_the_worker_hands_update_jobs_to_run_update(monkeypatch, tmp_path):
-    import jobs
+    from beatbook.jobs import worker
     calls = []
 
     async def fake(book_id, kind, new_stories, emit, anthropic_key, make_embed_client, chat_provider=None):
         calls.append((book_id, kind, new_stories))
 
-    monkeypatch.setattr(jobs, "run_update", fake)
-    job = jobs.BookJob(book_id="b1", kind="stories", new_stories=[{"title": "t", "content": "c"}])
+    monkeypatch.setattr(worker, "run_update", fake)
+    job = worker.BookJob(book_id="b1", kind="stories", new_stories=[{"title": "t", "content": "c"}])
     _run_worker(monkeypatch, tmp_path, job)
     assert calls == [("b1", "stories", [{"title": "t", "content": "c"}])]
     assert job.done.is_set() and job.new_stories is None
 
 
 def test_an_update_that_blows_up_does_not_stop_the_worker(monkeypatch, tmp_path):
-    import jobs
+    from beatbook.jobs import worker
 
     async def boom(*a, **kw):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(jobs, "run_update", boom)
-    job = jobs.BookJob(book_id="b1", kind="research")
+    monkeypatch.setattr(worker, "run_update", boom)
+    job = worker.BookJob(book_id="b1", kind="research")
     _run_worker(monkeypatch, tmp_path, job)
     assert job.done.is_set()
     assert job.final_event["type"] == "error" and "Internal error" in job.final_event["text"]
@@ -820,7 +820,7 @@ def test_an_update_that_cannot_save_lists_no_version(tmp_path, monkeypatch):
 
 
 def test_an_update_reads_every_new_story():
-    from agent import REVISE_READ_MAX, read_targets
+    from beatbook.writing.agent import REVISE_READ_MAX, read_targets
     topics = {"a": list(range(12)), "b": list(range(12, 18))}
     assert read_targets(topics, read_all=True) == {"a": 12, "b": 6}
     assert sum(read_targets(topics).values()) < 18                 # a build reads a share
@@ -862,7 +862,7 @@ def test_adding_stories_never_searches_the_web_and_keeps_earlier_web_facts(tmp_p
 
 def test_an_update_asks_ollama_for_the_model_by_its_own_name(monkeypatch):
     """The build record stores "ollama/<model>"; Ollama answers 404 to that."""
-    import embed_client as ec
+    from beatbook.providers import embed_client as ec
     asked = []
     monkeypatch.setenv("EMBED_PROVIDER", "ollama")
     monkeypatch.setenv("OLLAMA_EMBED_MODEL", "configured-model")

@@ -43,14 +43,14 @@ import anthropic
 import feedparser
 import httpx
 
-from chat_provider import (
+from beatbook.providers.chat_provider import (
     ChatProvider,
     ChatProviderError,
     ChatRateLimitError,
     get_chat_provider,
     retry_pause as cp_retry_pause,
 )
-from claude_client import (
+from beatbook.providers.claude_client import (
     ANTHROPIC_SEMAPHORE,
     RATE_LIMIT_MAX_RETRIES,
     chat_client,

@@ -22,7 +22,7 @@ import json
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from pipeline import PipelineResult
+from beatbook.corpus.pipeline import PipelineResult
 
 OUTPUT_DIR = Path("output")
 

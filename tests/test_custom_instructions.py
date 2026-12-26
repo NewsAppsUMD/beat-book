@@ -6,9 +6,9 @@ import json
 
 import pytest
 
-import build_job
-import custom_instructions as ci
-import stages
+from beatbook.jobs import build_job
+from beatbook.writing import custom_instructions as ci
+from beatbook.jobs import stages
 from helpers import (CHA_DRAFT, NEW_STORIES, PARKS_DRAFT as DRAFT, FakeBlock as B, FakeStream, HashEmbed,
                      LocalWriter, built_book, fake_http, four_story_result, isolate, update_book)
 
@@ -62,7 +62,7 @@ def test_the_writer_leaves_requests_for_outside_coverage_to_research():
 # ── The writing agent ────────────────────────────────────────────────────────
 
 def test_the_book_format_is_unchanged_without_instructions():
-    from agent import _build_doc_spec
+    from beatbook.writing.agent import _build_doc_spec
     plain = _build_doc_spec("narrative", 2000)
     assert "Reporter's instructions" not in plain
     with_ask = _build_doc_spec("narrative", 2000, instructions=ASK)
@@ -71,9 +71,9 @@ def test_the_book_format_is_unchanged_without_instructions():
 
 
 def test_the_agent_gets_the_instructions_while_exploring_and_writing():
-    from agent import run_agent
-    from chat_provider import ChatResponse
-    from pipeline import PipelineResult
+    from beatbook.writing.agent import run_agent
+    from beatbook.providers.chat_provider import ChatResponse
+    from beatbook.corpus.pipeline import PipelineResult
 
     pr = PipelineResult(stories=[{"title": "Lake cut", "content": "Lake funding was cut. " * 20}],
                         topics={"Parks": [0]}, story_topics=[["Parks"]],
@@ -107,8 +107,8 @@ def test_the_agent_gets_the_instructions_while_exploring_and_writing():
 # ── Trimming ─────────────────────────────────────────────────────────────────
 
 def test_trimming_is_told_what_the_reporter_asked_for():
-    from chat_provider import ChatResponse
-    from trim import trim_draft
+    from beatbook.providers.chat_provider import ChatResponse
+    from beatbook.writing.trim import trim_draft
     long_draft = "# Parks\n\n## Beat Overview\n\n" + "\n\n".join(
         f"Paragraph {i} says the parks department budget changed again this year." for i in range(60))
     prompts = []
@@ -130,7 +130,7 @@ def test_trimming_is_told_what_the_reporter_asked_for():
 # ── Research ─────────────────────────────────────────────────────────────────
 
 def test_research_is_told_what_the_reporter_asked_for(tmp_path, monkeypatch):
-    import research_agent as ra
+    from beatbook.research import research_agent as ra
     fake_http(monkeypatch, {})
     (tmp_path / "book.md").write_text(CHA_DRAFT)
     sent = []
@@ -235,7 +235,7 @@ def test_an_update_follows_the_instructions_the_book_was_built_with(tmp_path, mo
 # ── POST /books ──────────────────────────────────────────────────────────────
 
 def _client(tmp_path, monkeypatch):
-    import app as app_module
+    from beatbook import app as app_module
     from fastapi.testclient import TestClient
     isolate(tmp_path, monkeypatch)
     monkeypatch.setattr(app_module, "OUTPUT_DIR", tmp_path)
@@ -247,7 +247,7 @@ def _client(tmp_path, monkeypatch):
 
 
 def test_the_endpoint_stores_the_instructions_and_gives_them_to_the_job(tmp_path, monkeypatch):
-    import store
+    from beatbook.library import store
     client, app_module, jobs_made = _client(tmp_path, monkeypatch)
     try:
         resp = client.post("/books", json={"session_id": "s1", "selected_topics": ["Parks"],
@@ -264,7 +264,7 @@ def test_the_endpoint_stores_the_instructions_and_gives_them_to_the_job(tmp_path
 
 
 def test_the_endpoint_refuses_instructions_that_are_too_long(tmp_path, monkeypatch):
-    import store
+    from beatbook.library import store
     client, app_module, jobs_made = _client(tmp_path, monkeypatch)
     try:
         resp = client.post("/books", json={"session_id": "s1", "selected_topics": ["Parks"],

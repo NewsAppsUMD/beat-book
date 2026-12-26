@@ -1,9 +1,9 @@
 """Tests for anchor evidence (names, figures and dates) and for sorting
 unsourced claims into facts, analysis and suggestions."""
 
-import citation_matcher as cm
-import claim_evidence as ce
-from chat_provider import ChatResponse
+from beatbook.citations import citation_matcher as cm
+from beatbook.citations import claim_evidence as ce
+from beatbook.providers.chat_provider import ChatResponse
 
 STORIES = [
     {"article_id": "story-0", "title": "Fire breaks ground",
@@ -130,7 +130,7 @@ def test_unsourced_reasons_separate_outside_details_from_scattered_ones():
 def test_word_export_explains_unsourced_facts():
     import io
     from docx import Document
-    from app import _markdown_to_docx
+    from beatbook.app import _markdown_to_docx
     entries = [
         {"content": "## Beat Overview", "passthrough": True, "kind": "other", "supports": []},
         {"content": "The Bears have played in Chicago since 1920.", "passthrough": False, "kind": "sentence",

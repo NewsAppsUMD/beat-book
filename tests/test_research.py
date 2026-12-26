@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-import research_facts as rf
+from beatbook.research import research_facts as rf
 from helpers import CHA_DRAFT as DRAFT, GOOD_QUOTE, FakeBlock as B, FakeStream, HashEmbed, fake_http
 
 PAGE = ("Keith Pettigrew officially began his tenure as Chief Executive Officer of the Chicago "
@@ -95,7 +95,7 @@ def test_an_aside_in_the_source_name_does_not_cost_it_the_match():
 
 
 def test_app_written_attributions_are_recognized():
-    import citation_matcher as cm
+    from beatbook.citations import citation_matcher as cm
     assert cm.attributed_sources("x (loevy.com, retrieved Sep 2026).") == ["loevy.com"]
 
 
@@ -189,7 +189,7 @@ def test_a_fact_at_the_end_of_a_section_stays_above_its_closing_rule():
 
 
 def test_the_desk_places_an_unanchored_fact_and_says_where(tmp_path, monkeypatch):
-    import research_agent as ra
+    from beatbook.research import research_agent as ra
     page = "Joseline Pena-Melnyk was elected House speaker on Tuesday, succeeding Adrienne Jones, who remains a delegate."
     url = "https://example.org/speaker"
     fetcher = B(read={url: {"text": page, "final_url": url, "title": "New speaker", "sentences": []}})
@@ -212,7 +212,7 @@ def test_the_desk_places_an_unanchored_fact_and_says_where(tmp_path, monkeypatch
 
 
 def test_the_prompt_states_the_search_and_fetch_limits():
-    import research_agent as ra
+    from beatbook.research import research_agent as ra
     prompt = ra.SYSTEM_PROMPT_TEMPLATE.format(suggested_sources="", max_turns=ra.MAX_TURNS,
                                               max_searches=ra.WEB_SEARCH_MAX_USES, max_fetches=ra.WEB_FETCH_MAX_USES)
     assert f"{ra.WEB_SEARCH_MAX_USES} searches and {ra.WEB_FETCH_MAX_USES} page fetches" in prompt
@@ -223,8 +223,8 @@ def test_the_prompt_states_the_search_and_fetch_limits():
 
 
 def _run(tmp_path, monkeypatch, script, draft=DRAFT):
-    import research_agent as ra
-    import page_fetcher as pf
+    from beatbook.research import research_agent as ra
+    from beatbook.research import page_fetcher as pf
     monkeypatch.setattr(pf, "CACHE_DIR", tmp_path / "cache")
     html = f"<html><head><title>Pettigrew begins | Chicago Housing Authority</title></head><body><p>{PAGE}</p></body></html>".encode()
     calls = fake_http(monkeypatch, {"https://www.thecha.org/news/pettigrew": (200, {"content-type": "text/html"}, html)})
@@ -248,7 +248,7 @@ def _run(tmp_path, monkeypatch, script, draft=DRAFT):
 
 
 def test_loop_inserts_only_verified_facts(tmp_path, monkeypatch):
-    import research_agent as ra
+    from beatbook.research import research_agent as ra
     submit = lambda i, **kw: B(type="tool_use", id=f"f{i}", name=ra.SUBMIT_TOOL_NAME, input=kw)
     script = [
         B(stop_reason="tool_use", usage=None, content=[
@@ -295,7 +295,7 @@ def test_loop_inserts_only_verified_facts(tmp_path, monkeypatch):
 
 
 def test_loop_records_summary_when_model_never_finalizes(tmp_path, monkeypatch):
-    import research_agent as ra
+    from beatbook.research import research_agent as ra
     script = [
         B(stop_reason="end_turn", usage=None, content=[B(type="text", text="Nothing to add.")]),
         B(stop_reason="tool_use", usage=None, content=[
@@ -308,7 +308,7 @@ def test_loop_records_summary_when_model_never_finalizes(tmp_path, monkeypatch):
 
 
 def test_repeated_search_blocks_are_counted_once():
-    import research_agent as ra
+    from beatbook.research import research_agent as ra
     trace = {"web_searches": [], "web_results": []}
     turn = [B(type="server_tool_use", id="s1", name="web_search", input={"query": "q"}),
             B(type="web_search_tool_result", tool_use_id="s1", content=[B(url="https://a.org", title="A", page_age="")])]
@@ -318,7 +318,7 @@ def test_repeated_search_blocks_are_counted_once():
 
 
 def test_wrap_up_note_goes_on_trailing_user_message_only():
-    import research_agent as ra
+    from beatbook.research import research_agent as ra
     msgs = [{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "x", "content": "ok"}]}]
     assert ra._append_user_note(msgs, "note") and msgs[-1]["content"][-1]["text"] == "note"
     assert not ra._append_user_note([{"role": "assistant", "content": []}], "note")
@@ -327,8 +327,8 @@ def test_wrap_up_note_goes_on_trailing_user_message_only():
 # ── Back to the reader: every web claim maps to a quote ────────────────────
 
 def test_every_web_claim_maps_to_its_quote_and_no_story_claim_is_lost():
-    import citation_matcher as cm
-    import stages
+    from beatbook.citations import citation_matcher as cm
+    from beatbook.jobs import stages
     fact = {"id": 1, "url": "https://www.thecha.org/news/pettigrew", "final_url": "https://www.thecha.org/news/pettigrew",
             "title": "Pettigrew begins", "source_name": "Chicago Housing Authority", "quote": GOOD_QUOTE,
             "text": "Pettigrew began his tenure as CHA chief executive officer on April 20, 2026 (Chicago Housing Authority, Apr 20, 2026).",
@@ -345,8 +345,8 @@ def test_every_web_claim_maps_to_its_quote_and_no_story_claim_is_lost():
 
 
 def test_multi_sentence_fact_placed_as_a_bullet_maps_to_its_quote():
-    import citation_matcher as cm
-    import stages
+    from beatbook.citations import citation_matcher as cm
+    from beatbook.jobs import stages
     fact = {"id": 1, "url": "https://chicago.suntimes.com/x", "final_url": "https://chicago.suntimes.com/x",
             "title": "t", "source_name": "Chicago Sun-Times", "quote": "q" * 30,
             "text": "No Republican filed for Cook County Board President this year. She has said it will be her last term (Chicago Sun-Times, Mar 17, 2026).",
@@ -538,7 +538,7 @@ def test_month_and_year_of_publication_are_allowed():
 
 
 def test_reworded_fact_from_the_same_page_is_a_duplicate():
-    from research_agent import FactDesk
+    from beatbook.research.research_agent import FactDesk
     url = "https://example.com/indiana"
     page = ("Indiana will issue a bond to pay for the construction, as it had for the Indianapolis "
             "Colts' Lucas Oil Stadium, which will be paid off by a 12% admission tax and a "

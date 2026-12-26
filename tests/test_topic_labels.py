@@ -3,8 +3,8 @@ out its reasoning (GLM on Ollama did, and its deliberation became the label)."""
 
 import numpy as np
 
-import pipeline
-from chat_provider import ChatResponse
+from beatbook.corpus import pipeline
+from beatbook.providers.chat_provider import ChatResponse
 
 GLM_REPLY = (
     "Let me analyze these articles. They're all about the Chicago Housing Authority (CHA): "
@@ -90,7 +90,7 @@ def test_a_failed_label_call_falls_back_to_headline_words():
 
 def _ollama(monkeypatch, content):
     import httpx
-    import chat_provider as cp
+    from beatbook.providers import chat_provider as cp
     sent = []
 
     def handler(request):
@@ -123,7 +123,7 @@ DEEPSEEK_REPLY = ('I\'ll call `label_claims` with a label for each id.\n\n```jso
 
 
 def test_forced_tool_answered_in_prose_becomes_a_tool_call(monkeypatch):
-    import claim_evidence as ce
+    from beatbook.citations import claim_evidence as ce
     provider, _ = _ollama(monkeypatch, DEEPSEEK_REPLY)
     resp = provider.create(model="m", system="", messages=[{"role": "user", "content": "x"}],
                            tools=[ce._CLASSIFY_TOOL], tool_choice={"type": "tool", "name": "label_claims"})
@@ -134,7 +134,7 @@ def test_forced_tool_answered_in_prose_becomes_a_tool_call(monkeypatch):
 
 
 def test_json_in_text_takes_the_last_object_with_the_required_keys():
-    from chat_provider import _json_in_text
+    from beatbook.providers.chat_provider import _json_in_text
     text = ('For example {"labels": []} would be empty. Also {"note": 1}. '
             'Final: {"labels": [{"id": 0, "kind": "fact"}]} done.')
     assert _json_in_text(text, ["labels"]) == {"labels": [{"id": 0, "kind": "fact"}]}

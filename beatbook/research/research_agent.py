@@ -40,12 +40,12 @@ import os
 
 from anthropic import Anthropic
 
-import custom_instructions
-import model_caps
+from beatbook.writing import custom_instructions
+from beatbook.providers import model_caps
 
-from page_fetcher import MAX_SHOWN_CHARS, PageFetcher
-from web_search import SearchError, ollama_search_available, ollama_web_search
-from research_facts import (
+from beatbook.research.page_fetcher import MAX_SHOWN_CHARS, PageFetcher
+from beatbook.providers.web_search import SearchError, ollama_search_available, ollama_web_search
+from beatbook.research.research_facts import (
     MAX_FACTS_PER_RUN,
     attribution_for,
     check_fact,
@@ -660,13 +660,13 @@ class _OllamaBackend:
     system_notes = False
 
     def __init__(self, model: str, host: Optional[str] = None):
-        from chat_provider import OllamaChatProvider
+        from beatbook.providers.chat_provider import OllamaChatProvider
         self.chat = OllamaChatProvider(host=host)
         self.model = model
 
     async def ask(self, system_prompt: str, tools: List[Dict[str, Any]], messages: List[Dict[str, Any]],
                   max_tokens: int, tool_choice: Optional[Dict[str, Any]] = None):
-        from chat_provider import ChatConnectionError, ChatRateLimitError, retry_pause
+        from beatbook.providers.chat_provider import ChatConnectionError, ChatRateLimitError, retry_pause
         sent = _without_old_prose(messages)
         for attempt in range(self.ATTEMPTS):
             try:
@@ -830,8 +830,8 @@ class FactDesk:
         self.first_id = max((int(f.get("id") or 0) for f in self.prior), default=0) + 1
 
     def submit(self, inp: Dict[str, Any]) -> str:
-        from page_fetcher import normalize_url
-        from research_facts import normalize_for_quote
+        from beatbook.research.page_fetcher import normalize_url
+        from beatbook.research.research_facts import normalize_for_quote
 
         fact = str(inp.get("fact") or "").strip()
         quote = str(inp.get("quote") or "").strip()

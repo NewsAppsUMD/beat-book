@@ -59,11 +59,11 @@ A research refresh whose research fails is reported as a failure, not as nothing
 
 | Piece | File |
 |---|---|
-| Rebuilding the corpus from disk | `book_loader.py` |
-| Merging stories, filing them under topics, the preservation check | `update.py` |
-| The update job | `run_update` in `update_job.py` |
-| Revise mode for the writing agent | `run_agent(existing_book=...)` in `agent.py` |
-| Not repeating earlier research facts | `FactDesk(prior=...)` in `research_agent.py` |
-| Versions | `snapshot_version` in `store.py` |
-| Endpoint | `POST /books/{id}/updates` in `app.py` |
+| Rebuilding the corpus from disk | `beatbook/library/book_loader.py` |
+| Merging stories, filing them under topics, the preservation check | `beatbook/jobs/update.py` |
+| The update job | `run_update` in `beatbook/jobs/update_job.py` |
+| Revise mode for the writing agent | `run_agent(existing_book=...)` in `beatbook/writing/agent.py` |
+| Not repeating earlier research facts | `FactDesk(prior=...)` in `beatbook/research/research_agent.py` |
+| Versions | `snapshot_version` in `beatbook/library/store.py` |
+| Endpoint | `POST /books/{id}/updates` in `beatbook/app.py` |
 | Tests | `tests/test_update.py` |

@@ -8,7 +8,7 @@ import re
 
 import numpy as np
 
-from chat_provider import ChatResponse
+from beatbook.providers.chat_provider import ChatResponse
 
 
 class HashEmbed:
@@ -34,7 +34,7 @@ class HashEmbed:
 
 
 def four_story_result():
-    from pipeline import PipelineResult
+    from beatbook.corpus.pipeline import PipelineResult
     stories = [{"title": f"Story {i}", "content": f"text about topic {i} council"} for i in range(4)]
     topics = {"Parks": [0, 1], "Schools": [2, 3]}
     return PipelineResult(
@@ -59,7 +59,7 @@ class FakeStream:
 def fake_http(monkeypatch, routes):
     """Route page_fetcher's httpx client through a MockTransport."""
     import httpx
-    import page_fetcher as pf
+    from beatbook.research import page_fetcher as pf
     calls = []
     def handler(request):
         calls.append(str(request.url))
@@ -86,8 +86,8 @@ class LocalWriter:
 
 
 def isolate(tmp_path, monkeypatch):
-    import stages
-    import store
+    from beatbook.jobs import stages
+    from beatbook.library import store
     monkeypatch.setattr(store, "OUTPUT_DIR", tmp_path)
     monkeypatch.setattr(store, "LIBRARY_PATH", tmp_path / "library.json")
     monkeypatch.setattr(stages, "SANDBOX_ROOT", tmp_path / "sandboxes")
@@ -102,7 +102,7 @@ def isolate(tmp_path, monkeypatch):
 
 def built_book(tmp_path, monkeypatch):
     """Build a real (research-off) book into tmp_path and return its pieces."""
-    import build_job
+    from beatbook.jobs import build_job
     store = isolate(tmp_path, monkeypatch)
     rec = store.create_book(title="Parks", desired_stem="parks_beat_book", num_stories=4,
                             num_topics=2, selected_topics=["Parks", "Schools"], style="narrative")
@@ -124,7 +124,7 @@ NEW_STORIES = [
 
 
 def update_book(book, kind, stories=None, key="", events=None):
-    import update_job
+    from beatbook.jobs import update_job
     events = events if events is not None else []
 
     async def emit(ev):

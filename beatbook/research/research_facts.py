@@ -30,7 +30,7 @@ import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
-from citation_matcher import _is_markdown_list_item, _is_markdown_table_row, _plain_text
+from beatbook.citations.citation_matcher import _is_markdown_list_item, _is_markdown_table_row, _plain_text
 
 MIN_QUOTE_CHARS = 25
 # A quote may be several verbatim passages from the same page, joined with

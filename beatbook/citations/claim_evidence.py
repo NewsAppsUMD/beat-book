@@ -29,7 +29,7 @@ import json
 import re
 from typing import Any, Dict, List, Optional
 
-from research_facts import (_STOPWORDS, _split_dates, dates_implied_by, figures_in, key_words,
+from beatbook.research.research_facts import (_STOPWORDS, _split_dates, dates_implied_by, figures_in, key_words,
                             normalize_for_quote)
 
 # ── Anchors ──────────────────────────────────────────────────────────────────
