@@ -250,6 +250,11 @@ def test_shared_wording_is_not_enough_with_a_different_figure_or_a_missing_outco
                           ("story-0", "The annual defense policy bill is a must-pass measure. The House is set to "
                                       "vote on the defense bill next week, and the Senate has not scheduled it."))
     assert ce.add_near_evidence(outcome, _index()) == 0
+    # Another measure's approval nearby is not this bill's: the passage never says "passed".
+    nearby = _near_entry("The annual defense policy bill passed the House but is stalled in the Senate.",
+                         ("story-0", "The Senate approved a stopgap funding measure on Tuesday. The annual defense "
+                                     "policy bill is next for the House, where leaders have not set a vote."))
+    assert ce.add_near_evidence(nearby, _index()) == 0
     # Too few words to judge.
     short = _near_entry("Many residents opposed him.", ("story-0", "He is an ally who many residents oppose."))
     assert ce.add_near_evidence(short, _index()) == 0

@@ -1,5 +1,12 @@
 # Beat Book Builder — Changelog
 
+## Session: December 26, 2026 — Shared wording must include the outcome word
+
+- A real update of the congressional budget book cited "The annual defense policy bill passed the House but is stalled in the Senate" to a passage about a different bill. The shared words were the beat's common ones (annual, defense, policy, bill, House, Senate); "passed" and "stalled" were missing. The outcome check let it through because the passage reported another approval.
+- The wording rule now needs the claim's own outcome word in the passage.
+- Weighting words by how rare they are in the stories was tried first and rejected: it dropped a correct citation whose passage said "grew" where the claim said "grown".
+- On the five test books the rule now cites 7 claims, all supported.
+
 ## Session: December 26, 2026 — One set of sentence rules for every splitter
 
 - Four places cut text into sentences, each with its own rules. The initials fix had reached only the claim splitter.

@@ -578,6 +578,10 @@ def _shared_wording(claim: str, anchors: Dict[str, List], passage: str) -> Optio
     if outcomes and len(_kinds_stated(outcomes, passage, claim)) < len(outcomes):
         return None
     stems = {w[:5] for w in key_words(passage)}
+    # The passage must use the claim's own outcome word. Another vote
+    # reported nearby ("approved a stopgap") doesn't say this bill "passed".
+    if any(w[:5] not in stems for _, phrase in outcomes for w in key_words(phrase)):
+        return None
     shared = [w for w in words if w[:5] in stems]
     return shared if len(shared) / len(words) >= NEAR_WORDING_SHARE else None
 
