@@ -5,7 +5,7 @@ Persistent metadata index for generated beat books.
 
 A single JSON file (``output/library.json``) holds one record per beat book.
 It is the source of truth for the sidebar list and status dots; the heavy,
-in-flight generation state lives in memory in ``jobs.py`` only while a job runs.
+in-flight generation state lives in memory in ``jobs/worker.py`` only while a job runs.
 
 Design notes:
 - Single-user / local scale, so a flat JSON list guarded by a process-wide

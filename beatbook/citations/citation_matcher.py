@@ -54,7 +54,7 @@ ProgressCallback = Callable[[str, float, str], None]
 # better). Actually applied size is min(this, client.batch_size) — a local/
 # CPU-bound provider like Ollama caps itself much lower (see embed_client.py)
 # so no single call blocks long enough to leave the citation-progress
-# WebSocket silent for a proxy to treat as dead (jobs.py's citation matcher
+# WebSocket silent for a proxy to treat as dead (the citation step's
 # heartbeat guards the same failure mode too).
 EMBED_BATCH_SIZE = 256
 EMBED_PARALLEL_WORKERS = 6

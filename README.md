@@ -223,7 +223,7 @@ A variable exported in your shell overrides the same one in `.env`. At startup t
 
 A book that fails gets a ⚠ in the sidebar and the library, and a banner in the reader that explains what was found. The result is saved in the build record. Books built before this check are checked once at startup, and flagged books are checked again at each startup. A book that is only long, written in one pass, gets a note in the build record instead.
 
-**Length.** The writing prompt gives each section a word budget: Overview 12% of the target, Key Topics 30%, Sources 15%, Story Ideas 13%, Background 13%, Tips 9% and Calendar 8%. Some models still run long; DeepSeek wrote 1.5 to 2.8 times the target. When a draft is more than 1.4 times the target, it is cut by selection (`trim.py`). The draft is split into numbered units: paragraphs, list items with their sub-items, and table rows. The writing model names the units to remove, least important first, and the app removes them. It stops once the draft is within 5% of the target and never empties a section. The title, subtitle and headings are never removed, and nothing that remains is reworded, so a trimmed book can't say anything the draft didn't. A cut that saves less than 10% isn't made. The build record lists the removed passages and the names, figures and dates that went with them. The untrimmed draft is saved as `<stem>.untrimmed.md`. Research and citation matching run on the result. (Asked to rewrite a draft shorter, DeepSeek cut 1,493 words to 1,470.)
+**Length.** The writing prompt gives each section a word budget: Overview 12% of the target, Key Topics 30%, Sources 15%, Story Ideas 13%, Background 13%, Tips 9% and Calendar 8%. Some models still run long; DeepSeek wrote 1.5 to 2.8 times the target. When a draft is more than 1.4 times the target, it is cut by selection (`beatbook/writing/trim.py`). The draft is split into numbered units: paragraphs, list items with their sub-items, and table rows. The writing model names the units to remove, least important first, and the app removes them. It stops once the draft is within 5% of the target and never empties a section. The title, subtitle and headings are never removed, and nothing that remains is reworded, so a trimmed book can't say anything the draft didn't. A cut that saves less than 10% isn't made. The build record lists the removed passages and the names, figures and dates that went with them. The untrimmed draft is saved as `<stem>.untrimmed.md`. Research and citation matching run on the result. (Asked to rewrite a draft shorter, DeepSeek cut 1,493 words to 1,470.)
 
 ### What stays on Anthropic
 
@@ -238,7 +238,7 @@ If you don't need OCR, and research is off or on Ollama, you can omit `ANTHROPIC
 
 Web research is optional. The **Web research** toggle on the topic screen turns it off for a book; the browser remembers the choice. With it off, the book comes only from your stories and the writing model, the research step is left out of the "Where your material goes" table, and the build record says research was off. With an Ollama writing model and research off, a build needs no Anthropic key.
 
-The research step (`research_agent.py`, Claude Sonnet 5.6 by default) adds current context from the web, but it cannot edit the beat book. It reads the draft, searches the web, and fetches pages. For each fact it wants to add, it submits the fact with a verbatim quote from a page it fetched. The app then checks each submission (`research_facts.py`):
+The research step (`beatbook/research/research_agent.py`, Claude Sonnet 5.6 by default) adds current context from the web, but it cannot edit the beat book. It reads the draft, searches the web, and fetches pages. For each fact it wants to add, it submits the fact with a verbatim quote from a page it fetched. The app then checks each submission (`beatbook/research/research_facts.py`):
 
 - The quote must appear on that page. Whitespace, quote marks, dashes, Markdown formatting and stray spaces from page extraction are ignored. A quote may join several verbatim passages from the page, with or without "…", the way a reporter excerpts. Each passage must be at least 20 characters and appear on the page, and the reader shows them joined with "…".
 - Every figure in the fact, such as dollar amounts, counts and percentages, must be in the quote. A date must be in the quote too, or follow from it. "Thursday", "yesterday" or "today" in the quote is counted back from the page's publication date, taken from the URL, a "Published" line or the byline. When a quote names several days, only the one whose nearby words match the fact counts. "As of" the publication date is also allowed, and so is a bare month and year that match the publication month, as in "in August 2026" in a story published August 13. A date that merely appears somewhere on the page is not enough: a Friday story's dateline is not the date of Thursday's vote.
@@ -246,7 +246,7 @@ The research step (`research_agent.py`, Claude Sonnet 5.6 by default) adds curre
 
 The app inserts accepted facts itself and writes the attribution from the page. A fact goes under the bullet it adds to, after the paragraph it extends, or at the end of its section or subsection. If the model's placement text matches no line, the fact goes at the end of the section and isn't rejected. No existing line changes, so nothing from your stories can be lost. Rejected submissions go back to the model with the reason, so it can fix them. The build record lists every accepted fact with its quote, and every rejection with its reason. The agent has no shell and no file access.
 
-Searches run on Anthropic's servers. Pages are fetched by the app (`page_fetcher.py`), from your machine, or through Firecrawl when `FIRECRAWL_API_KEY` is set. The agent can only fetch URLs already seen in the run, plus pages on the vetted data portals in its prompt. Each redirect is checked against private and loopback addresses. Repeat requests return a note, not the page again, and pages are cached in `.cache/web_pages/` for seven days. At most 8 new pages are fetched per run, and at most 25 facts are added per book.
+Searches run on Anthropic's servers. Pages are fetched by the app (`beatbook/research/page_fetcher.py`), from your machine, or through Firecrawl when `FIRECRAWL_API_KEY` is set. The agent can only fetch URLs already seen in the run, plus pages on the vetted data portals in its prompt. Each redirect is checked against private and loopback addresses. Repeat requests return a note, not the page again, and pages are cached in `.cache/web_pages/` for seven days. At most 8 new pages are fetched per run, and at most 25 facts are added per book.
 
 **Research on Ollama.** Set `RESEARCH_PROVIDER=ollama` to run research on an Ollama model, `RESEARCH_OLLAMA_MODEL` or else `OLLAMA_CHAT_MODEL`, in place of Claude. `RESEARCH_OLLAMA_HOST` (else `OLLAMA_CHAT_HOST`) sets where it runs, so research can use a model on your own machine (`http://localhost:11434`) while the writing model runs on Ollama's cloud. The draft then stays on your machine; only search queries go to Ollama's search service. Ollama models can't search on their own. The app calls Ollama's search service (`POST https://ollama.com/api/web_search`, authorized by `OLLAMA_API_KEY`) when the model asks, the same way it runs its page fetcher. Without a key, research runs without search and uses only URLs in the book and the vetted portals. Ollama models quote by pointing: pages are shown with each sentence numbered (`[12] …`), and `submit_fact` takes the numbers of the one to three sentences that state the fact. The app copies them as the quote, so a weaker model can't misquote; every other check is the same. Claude still types its quotes. Pages shown to an Ollama model are capped at 16,000 characters, and its earlier prose isn't sent back each turn, so a run fits the provider's 64k-token context. The checks on every fact are the same as on Claude: a weaker model gets more rejections, not more errors. For GLM-5.3 and other models that reason in their answers even with thinking off, set `OLLAMA_THINK=on`. The app then asks Ollama for thinking mode, which puts the reasoning in a separate field that the app discards. Leave it off for Qwen and Gemma: with it on, Qwen spent its whole output budget thinking on short calls and returned nothing. So far no Ollama model has matched Claude, which averages about 8 facts per book on the housing evaluation. GLM-5.3 added none in two runs, because its thinking used up the 16,000-token output limit on most turns. Local Qwen 3.6 added 1 with typed quotes, losing 3 submissions to misquotes, and 2 with pointed quotes, losing none. With `CHAT_PROVIDER=ollama` as well, a book builds without an Anthropic key, except for OCR of scanned PDFs.
 
@@ -289,7 +289,7 @@ Browser — single-page app (sidebar + library / create / reader)
     │
     ├── POST /books ─────────▶ enqueue generation for a session_id + topics
     │        ├── store.py      library.json index (one record per book)
-    │        └── jobs.py       single background worker, one book at a time:
+    │        └── worker.py     single background worker, one book at a time:
     │                          run_agent (draft) → trim if far over length
     │                          → research (optional; Sonnet 4.6 or Ollama)
     │                          → citation_matcher + claim_evidence → output files + build record
@@ -321,7 +321,7 @@ The frontend keeps its book list in sync with the server via `GET /books` on loa
 
 ## Ingest: Files, URLs, and the Preview
 
-**File:** `ingest.py`
+**File:** `beatbook/corpus/ingest.py`
 
 Ingest is a two-stage pipeline that converts any supported source into the `{title, content, date?, author?, organization?, link?, content_type, metadata}` shape the rest of the system expects.
 
@@ -351,11 +351,11 @@ The preview groups detected stories by source; you can edit metadata (including 
 
 ## Pipeline: Step by Step
 
-The pipeline lives in `pipeline.py` (called by `/process`). It takes the confirmed story list and returns a `PipelineResult` of stories, topics, and lookup structures.
+The pipeline lives in `beatbook/corpus/pipeline.py` (called by `/process`). It takes the confirmed story list and returns a `PipelineResult` of stories, topics, and lookup structures.
 
 ### 1. Embedding
 
-Each story is reduced to its title + a section line + the first 400 words, sent to the **OpenAI Embeddings API** (`text-embedding-3-small`, 1536-d) in batches of 100. Every embedding the app makes (stories for clustering, source passages, the book's sentences and the highlight windows) goes through a disk cache in `.cache/embeddings/`, one SQLite file per model (`embed_cache.py`). Each vector is keyed by a hash of the model name and the exact text, so another model or changed text is always embedded fresh. A rebuild from the same stories skips most embedding: on a 73-story corpus with `qwen3-embedding:0.6b`, the citation step went from 80 seconds to under one, with identical citations. The build record shows the cache hits. The cache holds vectors, not story text. Set `EMBED_CACHE=off` to turn it off; `make clean` deletes it.
+Each story is reduced to its title + a section line + the first 400 words, sent to the **OpenAI Embeddings API** (`text-embedding-3-small`, 1536-d) in batches of 100. Every embedding the app makes (stories for clustering, source passages, the book's sentences and the highlight windows) goes through a disk cache in `.cache/embeddings/`, one SQLite file per model (`beatbook/providers/embed_cache.py`). Each vector is keyed by a hash of the model name and the exact text, so another model or changed text is always embedded fresh. A rebuild from the same stories skips most embedding: on a 73-story corpus with `qwen3-embedding:0.6b`, the citation step went from 80 seconds to under one, with identical citations. The build record shows the cache hits. The cache holds vectors, not story text. Set `EMBED_CACHE=off` to turn it off; `make clean` deletes it.
 
 ### 2. Dimensionality Reduction
 
@@ -373,11 +373,11 @@ For each cluster, the stories nearest the centroid (up to 8) are formatted into 
 
 ## Library & Background Generation
 
-**Files:** `store.py`, `jobs.py`, `build_job.py`, `update_job.py`, `stages.py`, `build_record.py` (orchestrated from `app.py`)
+**Files:** `beatbook/library/store.py`, `beatbook/jobs/worker.py`, `beatbook/jobs/build_job.py`, `beatbook/jobs/update_job.py`, `beatbook/jobs/stages.py`, `beatbook/jobs/build_record.py` (orchestrated from `beatbook/app.py`)
 
 A beat book is a durable, listable thing — not a transient tab session. Two small modules provide that:
 
-### `store.py` — the library index
+### `beatbook/library/store.py` — the library index
 
 A JSON file at `output/library.json`, guarded by a lock and written atomically, with one record per book: `{id, title, stem, style, target_words, web_research, status, warning, created_at, updated_at, error, num_stories, num_topics, selected_topics, opened_at}`. The **stem** (e.g. `city_budget_beat_book`) is the unique filename base for that book's output files; collisions are resolved with a numeric suffix at creation time, so two corpora topping the same topic never overwrite each other. Status flows **`queued` → `generating` → `ready` | `failed`**. On startup, any record left `queued`/`generating` by a crash is marked `failed` (its in-memory state is gone).
 
@@ -385,7 +385,7 @@ A JSON file at `output/library.json`, guarded by a lock and written atomically, 
 
 **Folders.** The sidebar's **+ Folder** button makes a folder, and a book's ⋯ menu has **Move to folder…**. Folders are one level deep and are kept in `output/folders.json`; a book records only a `folder_id`, so no file moves and versions, updates and downloads are unaffected. Deleting a folder returns its books to **Unfiled**. It never deletes a book.
 
-**Stacks.** Two or more books in the same folder that were built from the same stories show as one stack with a count. Opening it lists each build with its model, style and web research setting. `source_groups.py` decides what "the same stories" means: each story gets a key from its title and text, and a new book joins a group when at least 80% of its stories match the stories the group was founded on. The group is stored on the book when it is created and not recomputed, so **Add stories** leaves a book in its stack. Books made before this are grouped at startup from their saved `_sources.json`.
+**Stacks.** Two or more books in the same folder that were built from the same stories show as one stack with a count. Opening it lists each build with its model, style and web research setting. `beatbook/library/source_groups.py` decides what "the same stories" means: each story gets a key from its title and text, and a new book joins a group when at least 80% of its stories match the stories the group was founded on. The group is stored on the book when it is created and not recomputed, so **Add stories** leaves a book in its stack. Books made before this are grouped at startup from their saved `_sources.json`.
 
 **New books.** If earlier builds of the same stories all sit in one folder, a new build is filed there. Once a folder exists, the topic screen offers a folder choice that overrides this.
 
@@ -393,9 +393,9 @@ A limit: PDFs and web pages pass through a model at ingest, so two uploads of th
 
 Endpoints: `GET /folders`, `POST /folders`, `PATCH /folders/{id}` (rename), `DELETE /folders/{id}`; `PATCH /books/{id}` takes `folder_id`, or `null` to unfile.
 
-### `jobs.py` — the generation queue
+### `beatbook/jobs/worker.py` — the generation queue
 
-`jobs.py` holds only the queue and its worker. The worker hands a build to `run_generation` in `build_job.py` and an update to `run_update` in `update_job.py`. The steps both share (web research, citations) are in `stages.py`, and the pieces that write the build record are in `build_record.py`.
+`beatbook/jobs/worker.py` holds only the queue and its worker. The worker hands a build to `run_generation` in `beatbook/jobs/build_job.py` and an update to `run_update` in `beatbook/jobs/update_job.py`. The steps both share (web research, citations) are in `beatbook/jobs/stages.py`, and the pieces that write the build record are in `beatbook/jobs/build_record.py`.
 
 `POST /books` creates a record and enqueues a `BookJob` carrying the corpus and selected topics. A **single background worker** runs one book at a time (so concurrency stays within Anthropic's limits) via `run_generation(...)`, which drives the agent + research + citation pipeline through an `emit(event)` callback. `emit` appends every event to a per-job buffer **and** broadcasts to subscribers, so `WS /ws/books/{id}` can send a connecting tab a status snapshot, replay the buffered events, then stream live ones — with no gap or duplicate, and full re-attach after a refresh. If the job already finished, the socket synthesizes the terminal event from the durable `library.json` record.
 
@@ -409,7 +409,7 @@ The `output/` folder is no longer served as a static directory. A book's files a
 
 ## Agent: Beat Book Generation
 
-**File:** `agent.py`
+**File:** `beatbook/writing/agent.py`
 
 The writing agent uses Anthropic [tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/overview) to explore the pipeline results and write the book.
 
@@ -432,11 +432,11 @@ The writing agent uses Anthropic [tool use](https://docs.claude.com/en/docs/agen
 
 - **Models:** with the Anthropic provider, `claude-sonnet-5-6` writes, at low effort, and `claude-haiku-4-5` explores (see [Choosing the Claude model](#choosing-the-claude-model)); with Ollama, `OLLAMA_CHAT_MODEL` does both. The startup log names the models in use.
 - A draft more than 1.4 times its target is trimmed by selection (see [Length](#configuring-ollama-in-env)), and every draft is checked for damage.
-- After the draft, the **research step** (`research_agent.py`, Claude Sonnet 5.6 by default) submits web facts with verbatim quotes; the app checks and inserts them. See [How web research works](#how-web-research-works).
-- Finally `citation_matcher.py` embeds source passages and beat-book claims (with the configured embedding model) and matches each claim back to its source, and `claim_evidence.py` runs the checks beyond similarity. Together they produce the `<stem>.json` + `<stem>_sources.json` the reader uses. Each claim is labeled: matched to the corpus, added by web research, analysis, a tip, or unsourced with a reason.
-- **Story ideas already in the coverage.** The agent reads only a share of the stories, so an idea could repeat a story it never opened. Two things guard against that. When it is asked to write, the agent gets the date and headline of every story in the selected topics, up to 400, and is told to drop an idea the coverage has already done or to frame it as a follow-up. After the book is written, `idea_check.py` compares each idea in "Story Ideas & Angles" with the closest passages of up to four stories, and the small model (Haiku 4.5, or the Ollama model) says whether a story already did it, did part of it, or did not. For the first two it must quote the story, and the app checks the quote is there; a verdict without one is dropped. The reader marks a covered idea "Already covered" and opens the story at the quote; ideas a story answers only in part are listed in the build record, not marked. The idea's text is never changed, since a follow-up can still be worth doing and the model can be wrong. The build record lists every verdict.
-- `build_job.py` writes `<stem>.manifest.json`, the book's build record. See [The Reader](#sourcing-and-transparency).
-- **Custom instructions.** The topic screen has an optional box for the reporter's own direction, up to 2,000 characters: what the material is ("these are audit reports, not news stories") or what the book should be ("an evaluation of gaps in this coverage"). The writing agent gets it while exploring and writing, and it takes precedence over the default structure, length and style. Trimming is told to cut what serves it last, and web research uses it to decide which gaps matter. It is kept on the book's record, so **Add stories** and **Refresh web research** follow it too. It cannot change where facts come from: the citation checks, the quote checks on web facts and the rule that an update keeps existing text all still apply. "How this book was made" shows the text. See `custom_instructions.py`.
+- After the draft, the **research step** (`beatbook/research/research_agent.py`, Claude Sonnet 5.6 by default) submits web facts with verbatim quotes; the app checks and inserts them. See [How web research works](#how-web-research-works).
+- Finally `beatbook/citations/citation_matcher.py` embeds source passages and beat-book claims (with the configured embedding model) and matches each claim back to its source, and `beatbook/citations/claim_evidence.py` runs the checks beyond similarity. Together they produce the `<stem>.json` + `<stem>_sources.json` the reader uses. Each claim is labeled: matched to the corpus, added by web research, analysis, a tip, or unsourced with a reason.
+- **Story ideas already in the coverage.** The agent reads only a share of the stories, so an idea could repeat a story it never opened. Two things guard against that. When it is asked to write, the agent gets the date and headline of every story in the selected topics, up to 400, and is told to drop an idea the coverage has already done or to frame it as a follow-up. After the book is written, `beatbook/citations/idea_check.py` compares each idea in "Story Ideas & Angles" with the closest passages of up to four stories, and the small model (Haiku 4.5, or the Ollama model) says whether a story already did it, did part of it, or did not. For the first two it must quote the story, and the app checks the quote is there; a verdict without one is dropped. The reader marks a covered idea "Already covered" and opens the story at the quote; ideas a story answers only in part are listed in the build record, not marked. The idea's text is never changed, since a follow-up can still be worth doing and the model can be wrong. The build record lists every verdict.
+- `beatbook/jobs/build_job.py` writes `<stem>.manifest.json`, the book's build record. See [The Reader](#sourcing-and-transparency).
+- **Custom instructions.** The topic screen has an optional box for the reporter's own direction, up to 2,000 characters: what the material is ("these are audit reports, not news stories") or what the book should be ("an evaluation of gaps in this coverage"). The writing agent gets it while exploring and writing, and it takes precedence over the default structure, length and style. Trimming is told to cut what serves it last, and web research uses it to decide which gaps matter. It is kept on the book's record, so **Add stories** and **Refresh web research** follow it too. It cannot change where facts come from: the citation checks, the quote checks on web facts and the rule that an update keeps existing text all still apply. "How this book was made" shows the text. See `beatbook/writing/custom_instructions.py`.
 - The writing agent only sees stories in the topics the reporter selected. `view_topics`, `read_story` and `search_stories` are all scoped to them.
 
 ---
@@ -457,7 +457,7 @@ The reader shows how well each part of the book is sourced, so a reporter knows 
 - **Key phrases.** Inside the highlighted passage, a darker highlight marks the words that matter most to the match.
 - **Web-added facts.** Facts the research step added carry a "web" badge. Clicking it opens the verbatim quote the app checked and a link to the page. Books built before the quoted-facts design show their older labels, such as "snippet" and "unconfirmed". The summary also counts any claims from your stories that research changed. With the current design that count is always zero.
 - **Advice and labels.** Unmatched lines under Reporting Tips count as guidance, not as unsourced claims, because advice has no source to match. All-bold subheads and short "Label:" lines are not counted as claims at all.
-- **Facts matched on names, figures and dates.** The embedding match misses facts a story states in different words. A factual claim can also be cited when all its names, figures and dates appear together in one short stretch of a story. At least two of them must be distinctive, meaning a figure, a date, or a name found in under 30% of the stories, and the stretch must share some of the claim's other words. These citations have a dotted chip, and the source panel lists and highlights what matched (`claim_evidence.py`).
+- **Facts matched on names, figures and dates.** The embedding match misses facts a story states in different words. A factual claim can also be cited when all its names, figures and dates appear together in one short stretch of a story. At least two of them must be distinctive, meaning a figure, a date, or a name found in under 30% of the stories, and the stretch must share some of the claim's other words. These citations have a dotted chip, and the source panel lists and highlights what matched (`beatbook/citations/claim_evidence.py`).
 - **Near matches confirmed by a detail.** In a corpus about one subject, a passage just below the cutoff (up to 0.10 under it) is often the right source, but as often it's only about the same subject. After claims are sorted, such a passage is cited for a factual claim only if it contains a distinctive figure or date from the claim, or two distinctive names. "Distinctive" means found in under 30% of the stories. One name alone isn't enough. The reader marks these "just below the cutoff" and highlights the shared details. In a hand check of 48 of these citations across four corpora, the rule kept 22 fully supported, 7 partly supported and 1 wrong, about as accurate as matches above the cutoff. It adds roughly 8 to 26 citations per book.
 - **Outcomes must be reported.** Embeddings can't tell a preview ("Preckwinkle faces off Tuesday") from a result ("Preckwinkle turned back Reilly"). So a claim that states an outcome, such as won, lost, acquitted, convicted, approved, rejected, fired, appointed, settled or withdrew, keeps a citation only if the cited passage reports that kind of outcome. Some sentences don't count:
   - hypotheticals ("Whoever wins…")
@@ -499,48 +499,60 @@ The topic screen also shows, before generation, which provider each stage sends 
 
 ```
 beat-book/
-├── app.py                  # FastAPI server — ingest, process, /books, WS, lifespan worker
-├── ingest.py               # Multi-format extraction + LLM normalization
-├── pipeline.py             # NLP pipeline — embedding, UMAP, HDBSCAN, LLM labeling
-├── store.py                # Library index (output/library.json) — CRUD + unique stems
-├── source_groups.py        # Which books were built from the same stories
-├── jobs.py                 # Background generation queue — BookJob and the worker
-├── build_job.py            # run_generation: write, trim, research, cite, record
-├── update_job.py           # run_update: add stories or refresh web research
-├── stages.py               # Steps a build and an update share: research, citations
-├── build_record.py         # Filling in and writing the build record (manifest)
-├── agent.py                # Writing agent — tool definitions, system prompt, agent loop
-├── research_agent.py       # Research step: search, fetch, submit quoted facts
-├── research_facts.py       # Checks quotes against pages; inserts accepted facts
-├── page_fetcher.py         # App-side page fetching: allowlist, redirects, cache
-├── evals/research_eval.py  # Evaluation: fixed corpora, repeated runs, targets
-├── citation_matcher.py     # Matches beat-book claims back to source sentences
-├── claim_evidence.py       # Checks beyond similarity: anchors, near matches, outcomes, contradictions, unsourced reasons
-├── draft_check.py          # Flags damaged drafts
-├── trim.py                 # Trims drafts far over length by removing whole units
-├── idea_check.py           # Marks story ideas the coverage has already done
-├── custom_instructions.py  # The reporter's own direction for a book, and how each step is told
-├── chat_provider.py        # Anthropic and Ollama chat providers behind one interface
-├── embed_client.py         # OpenAI and Ollama embedding clients
-├── embed_cache.py          # Disk cache for embeddings, keyed by model and text
-├── web_search.py           # Ollama search, for research on Ollama models
-├── env_settings.py         # Loads .env and records shell overrides
-├── claude_client.py        # Shared Anthropic config — models, timeouts, rate-limit backoff
-├── requirements.txt        # Python dependencies
-├── requirements-dev.txt    # pytest and pyflakes, for `make test` and `make lint`
-├── Makefile                # install, run, dev, lint, clean
-├── .env.example            # Template for required API keys
+├── app.py                      # Keeps `uvicorn app:app` working; the server is beatbook/app.py
+├── beatbook/
+│   ├── app.py                  # FastAPI server — ingest, process, /books, WS, lifespan worker
+│   ├── corpus/
+│   │   ├── ingest.py           # Multi-format extraction + LLM normalization
+│   │   └── pipeline.py         # NLP pipeline — embedding, UMAP, HDBSCAN, LLM labeling
+│   ├── writing/
+│   │   ├── agent.py            # Writing agent — tool definitions, system prompt, agent loop
+│   │   ├── trim.py             # Trims drafts far over length by removing whole units
+│   │   ├── draft_check.py      # Flags damaged drafts
+│   │   └── custom_instructions.py  # The reporter's own direction, and how each step is told
+│   ├── research/
+│   │   ├── research_agent.py   # Research step: search, fetch, submit quoted facts
+│   │   ├── research_facts.py   # Checks quotes against pages; inserts accepted facts
+│   │   └── page_fetcher.py     # App-side page fetching: allowlist, redirects, cache
+│   ├── citations/
+│   │   ├── citation_matcher.py # Matches beat-book claims back to source sentences
+│   │   ├── claim_evidence.py   # Checks beyond similarity: anchors, near matches, outcomes, contradictions
+│   │   └── idea_check.py       # Marks story ideas the coverage has already done
+│   ├── jobs/
+│   │   ├── worker.py           # Background generation queue — BookJob and the worker
+│   │   ├── build_job.py        # run_generation: write, trim, research, cite, record
+│   │   ├── update_job.py       # run_update: add stories or refresh web research
+│   │   ├── update.py           # Merging new stories, filing them, the preservation check
+│   │   ├── stages.py           # Steps a build and an update share: research, citations
+│   │   ├── build_record.py     # Filling in and writing the build record (manifest)
+│   │   └── egress.py           # What each stage sends off the machine, from config
+│   ├── library/
+│   │   ├── store.py            # Library index (output/library.json) — CRUD + unique stems
+│   │   ├── source_groups.py    # Which books were built from the same stories
+│   │   └── book_loader.py      # Rebuilds a book's stories and topics from disk, for updates
+│   └── providers/
+│       ├── chat_provider.py    # Anthropic and Ollama chat providers behind one interface
+│       ├── claude_client.py    # Shared Anthropic config — models, timeouts, rate-limit backoff
+│       ├── model_caps.py       # What each Claude model accepts: effort, thinking, forced tools
+│       ├── embed_client.py     # OpenAI and Ollama embedding clients
+│       ├── embed_cache.py      # Disk cache for embeddings, keyed by model and text
+│       ├── web_search.py       # Ollama search, for research on Ollama models
+│       └── env_settings.py     # Loads .env and records shell overrides
 ├── static/
-│   ├── index.html          # App shell — sidebar + library / create / reader + search palette
-│   ├── app.js              # Shell logic — router, book store, ingest/preview/pipeline, WS
-│   ├── reader.js           # Inline beat-book reader (citations, source panel, section nav)
-│   ├── style.css           # Styles (design tokens in :root)
-│   └── vendor/marked.min.js# Vendored Markdown renderer
-├── docs/                   # Architecture deep-dives
-├── egress.py               # What each stage sends off the machine, from config
-├── tests/                  # pytest suite, no API calls: `make test`. Shared stand-ins are in tests/helpers.py
-├── output/                 # Generated beat books + library.json + sandboxes/ (gitignored)
-└── .cache/                 # Embedding and web page caches (auto-generated)
+│   ├── index.html              # App shell — sidebar + library / create / reader + search palette
+│   ├── app.js                  # Shell logic — router, book store, ingest/preview/pipeline, WS
+│   ├── reader.js               # Inline beat-book reader (citations, source panel, section nav)
+│   ├── style.css               # Styles (design tokens in :root)
+│   └── vendor/marked.min.js    # Vendored Markdown renderer
+├── tests/                      # pytest suite, no API calls: `make test`. Shared stand-ins are in tests/helpers.py
+├── evals/research_eval.py      # Evaluation: fixed corpora, repeated runs, targets
+├── docs/                       # Architecture deep-dives
+├── requirements.txt            # Python dependencies
+├── requirements-dev.txt        # pytest and pyflakes, for `make test` and `make lint`
+├── Makefile                    # install, run, dev, test, lint, clean
+├── .env.example                # Template for required API keys
+├── output/                     # Generated beat books + library.json + sandboxes/ (gitignored)
+└── .cache/                     # Embedding and web page caches (auto-generated)
 ```
 
 ---

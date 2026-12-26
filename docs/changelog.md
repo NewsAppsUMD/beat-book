@@ -1,5 +1,13 @@
 # Beat Book Builder — Changelog
 
+## Session: December 25, 2026 — The modules grouped into a package
+
+- The 31 Python modules that sat in the repository root are now the `beatbook` package, in seven folders: `providers`, `corpus`, `writing`, `research`, `citations`, `library` and `jobs`. The web server is `beatbook/app.py`.
+- `jobs.py` is `beatbook/jobs/worker.py`. Entries below this one name files by their old root paths.
+- A small `app.py` stays in the root, so `uvicorn app:app`, `make run` and `make dev` start the server as before.
+- The server looks for `.env` in the repository root.
+- Files moved with `git mv` and only import lines changed. No change to how the app behaves.
+
 ## Session: December 25, 2026 — run_agent broken up
 
 - `run_agent` in `agent.py` was one 606-line function. It is now a short loop that chooses, each turn, between an exploration turn and the final write.

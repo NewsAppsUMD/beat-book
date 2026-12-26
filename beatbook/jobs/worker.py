@@ -1,5 +1,5 @@
 """
-jobs.py
+worker.py
 -------
 Server-side beat-book generation, decoupled from any browser tab.
 

@@ -1,6 +1,6 @@
 # Story extraction: how the ingest pipeline reads any format
 
-The ingest stage takes whatever a reporter uploads — files in any common format, or URLs — and produces a clean list of stories, each with a title, date, author, link, and body. The downstream pipeline doesn't need to know whether a story came from a Word doc, a JSON export, or a scraped HTML page; everything goes through the same two-stage path in `ingest.py`. From the reporter's perspective there is no upload-format menu: drag-and-drop everything, or paste a textarea of URLs, and the preview screen shows what was found.
+The ingest stage takes whatever a reporter uploads — files in any common format, or URLs — and produces a clean list of stories, each with a title, date, author, link, and body. The downstream pipeline doesn't need to know whether a story came from a Word doc, a JSON export, or a scraped HTML page; everything goes through the same two-stage path in `beatbook/corpus/ingest.py`. From the reporter's perspective there is no upload-format menu: drag-and-drop everything, or paste a textarea of URLs, and the preview screen shows what was found.
 
 ## The two stages, in one paragraph
 
