@@ -111,7 +111,8 @@ def log_model_settings() -> None:
               f"different value in .env. Unset it in this shell to use .env.", flush=True)
 
 from beatbook.corpus.pipeline import run_pipeline, PipelineResult
-from beatbook.writing.agent import _derive_filename, LENGTH_PRESETS, DEFAULT_TARGET_WORDS
+from beatbook.writing.agent import _derive_filename
+from beatbook.writing.prompts import LENGTH_PRESETS, DEFAULT_TARGET_WORDS
 from beatbook.corpus.ingest import ingest_file, ingest_url
 from beatbook.providers.embed_client import (
     DEFAULT_OLLAMA_EMBED_MODEL,

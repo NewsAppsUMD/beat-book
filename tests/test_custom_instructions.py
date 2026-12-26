@@ -62,7 +62,7 @@ def test_the_writer_leaves_requests_for_outside_coverage_to_research():
 # ── The writing agent ────────────────────────────────────────────────────────
 
 def test_the_book_format_is_unchanged_without_instructions():
-    from beatbook.writing.agent import _build_doc_spec
+    from beatbook.writing.prompts import _build_doc_spec
     plain = _build_doc_spec("narrative", 2000)
     assert "Reporter's instructions" not in plain
     with_ask = _build_doc_spec("narrative", 2000, instructions=ASK)

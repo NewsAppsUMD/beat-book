@@ -507,7 +507,8 @@ beat-book/
 │   │   ├── ingest.py           # Multi-format extraction + LLM normalization
 │   │   └── pipeline.py         # NLP pipeline — embedding, UMAP, HDBSCAN, LLM labeling
 │   ├── writing/
-│   │   ├── agent.py            # Writing agent — tool definitions, system prompt, agent loop
+│   │   ├── agent.py            # Writing agent — tool definitions, agent loop
+│   │   ├── prompts.py          # Its prompts: book structure, style and length rules, system prompts
 │   │   ├── trim.py             # Trims drafts far over length by removing whole units
 │   │   ├── draft_check.py      # Flags damaged drafts
 │   │   └── custom_instructions.py  # The reporter's own direction, and how each step is told
