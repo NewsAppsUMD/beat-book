@@ -130,6 +130,14 @@ def egress_plan(web_research: bool = True) -> List[Dict[str, Any]]:
             "to": chat,
         },
         {
+            "stage": "Check story ideas",
+            "phase": "generate",
+            "sends": "Each story idea in the book with the closest passages of up to four stories, "
+                     "to say whether the coverage has already done it",
+            "content": "excerpt",
+            "to": chat,
+        },
+        {
             "stage": "Match citations",
             "phase": "generate",
             "sends": "Every 100-word passage of every story and every beat-book sentence, "

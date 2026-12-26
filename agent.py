@@ -493,6 +493,51 @@ acknowledgement, no tool calls. Start directly with the title (`# ...`).
 """
 
 
+
+# What the coverage already holds. The agent reads a share of the stories in
+# full. Without the rest of the headlines it proposed story ideas that a
+# story it never opened had already done. The list is cheap: about 15 tokens
+# a story.
+COVERAGE_LIST_MAX = 400
+
+
+def _sort_date(story: dict) -> str:
+    """A story's date for ordering only: ISO dates sort as text, anything else last."""
+    d = str(story.get("date") or "")
+    return d if re.match(r"\d{4}-\d{2}", d) else ""
+
+
+def coverage_list(pipeline_result: PipelineResult, read_indices: set, revising: bool = False) -> str:
+    """Every story the book covers, one line each, newest first, for the
+    message that asks for the final write. A build lists the stories in the
+    selected topics; an update lists the whole corpus, since the existing
+    book was written from the earlier stories. "" when there are none."""
+    stories = pipeline_result.stories
+    if revising:
+        indices = list(range(len(stories)))
+    else:
+        indices = sorted({i for idxs in pipeline_result.topics.values() for i in idxs if 0 <= i < len(stories)})
+    if not indices:
+        return ""
+    indices.sort(key=lambda i: (_sort_date(stories[i]), -i), reverse=True)
+    shown = indices[:COVERAGE_LIST_MAX]
+    lines = []
+    for i in shown:
+        st = stories[i]
+        title = re.sub(r"\s+", " ", str(st.get("title") or "Untitled")).strip()[:160]
+        date = str(st.get("date") or "").strip()[:10] or "undated"
+        lines.append(f"- [{i}] {date} | {title}{'' if i in read_indices else ' (not read in full)'}")
+    more = len(indices) - len(shown)
+    tail = f"\n({more} older stories are not listed.)" if more > 0 else ""
+    return (
+        "Here is every story in the coverage, newest first, including those you did not read "
+        "in full. Before you write Story Ideas & Angles, check each idea against this list. "
+        "If a headline shows the coverage has already done it, drop the idea, or keep it only "
+        "as a follow-up that says what the earlier story left open. Do not present something "
+        "the coverage has already reported as an untouched idea. Do not copy this list into "
+        "the document.\n\n" + "\n".join(lines) + tail)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # LOCAL TOOL EXECUTION
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1112,6 +1157,8 @@ async def run_agent(
             write_lead = ("Now write the full revised beat book in Markdown, with every "
                           "existing sentence kept exactly as written. " if revising
                           else "Now write the full beat book in Markdown. ")
+            headlines = coverage_list(pipeline_result, read_indices, revising)
+            trace["coverage_list_stories"] = headlines.count("\n- [") if headlines else 0
             write_messages = list(messages) + [
                 {
                     "role": "user",
@@ -1123,6 +1170,7 @@ async def run_agent(
                         "the Markdown document — no preamble, no "
                         "acknowledgement. Start directly with the "
                         "title (`# ...`)."
+                        + (f"\n\n{headlines}" if headlines else "")
                     ),
                 },
             ]
