@@ -10,7 +10,7 @@ the same object, so it is rebuilt from what a build leaves behind:
 - ``<stem>_sources.json``: the full text and metadata of every story, in
   ``story-N`` order (written by ``citation_matcher.build_sources_file``).
 - ``<stem>.manifest.json`` -> ``corpus``: which stories belong to which broad
-  and specific topic, by index (written by ``jobs._corpus_record``).
+  and specific topic, by index (written by ``build_record.corpus_record``).
 
 Books made before the manifest recorded topics get a single topic holding every
 story. A book with no sources file cannot be updated.

@@ -86,34 +86,34 @@ class LocalWriter:
 
 
 def isolate(tmp_path, monkeypatch):
-    import jobs
+    import stages
     import store
     monkeypatch.setattr(store, "OUTPUT_DIR", tmp_path)
     monkeypatch.setattr(store, "LIBRARY_PATH", tmp_path / "library.json")
-    monkeypatch.setattr(jobs, "OUTPUT_DIR", tmp_path)
-    monkeypatch.setattr(jobs, "SANDBOX_ROOT", tmp_path / "sandboxes")
+    monkeypatch.setattr(stages, "SANDBOX_ROOT", tmp_path / "sandboxes")
 
     async def replay(pipeline_result, provider, on_message, on_beat_book, *a, trace=None, **kw):
         if trace is not None:
             trace.update({"stories_read": [], "tool_calls": [], "model_calls": []})
         await on_beat_book("draft.md", PARKS_DRAFT)
-    monkeypatch.setattr(jobs, "run_agent", replay)
-    return jobs, store
+    monkeypatch.setattr(stages, "run_agent", replay)
+    return store
 
 
 def built_book(tmp_path, monkeypatch):
     """Build a real (research-off) book into tmp_path and return its pieces."""
-    jobs, store = isolate(tmp_path, monkeypatch)
+    import build_job
+    store = isolate(tmp_path, monkeypatch)
     rec = store.create_book(title="Parks", desired_stem="parks_beat_book", num_stories=4,
                             num_topics=2, selected_topics=["Parks", "Schools"], style="narrative")
 
     async def emit(ev):
         pass
 
-    asyncio.run(jobs.run_generation(rec["id"], four_story_result(), ["Parks", "Schools"], emit,
+    asyncio.run(build_job.run_generation(rec["id"], four_story_result(), ["Parks", "Schools"], emit,
                                     anthropic_key="", embed_client=HashEmbed(), target_words=1000,
                                     chat_provider=LocalWriter(), web_research=False))
-    return jobs, store, store.get_book(rec["id"])
+    return store, store.get_book(rec["id"])
 
 
 NEW_STORIES = [
@@ -123,13 +123,14 @@ NEW_STORIES = [
 ]
 
 
-def update_book(jobs, book, kind, stories=None, key="", events=None):
+def update_book(book, kind, stories=None, key="", events=None):
+    import update_job
     events = events if events is not None else []
 
     async def emit(ev):
         events.append(ev)
 
-    asyncio.run(jobs.run_update(book["id"], kind, stories, emit, key, lambda model: HashEmbed(),
+    asyncio.run(update_job.run_update(book["id"], kind, stories, emit, key, lambda model: HashEmbed(),
                                 chat_provider=LocalWriter()))
     return events
 

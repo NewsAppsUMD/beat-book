@@ -61,7 +61,7 @@ A research refresh whose research fails is reported as a failure, not as nothing
 |---|---|
 | Rebuilding the corpus from disk | `book_loader.py` |
 | Merging stories, filing them under topics, the preservation check | `update.py` |
-| The update job | `run_update` in `jobs.py` |
+| The update job | `run_update` in `update_job.py` |
 | Revise mode for the writing agent | `run_agent(existing_book=...)` in `agent.py` |
 | Not repeating earlier research facts | `FactDesk(prior=...)` in `research_agent.py` |
 | Versions | `snapshot_version` in `store.py` |

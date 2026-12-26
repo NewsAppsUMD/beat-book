@@ -50,7 +50,8 @@ for line in (ROOT / ".env").read_text().splitlines() if (ROOT / ".env").exists()
         k, v = line.split("=", 1)
         os.environ.setdefault(k.strip(), v.strip())
 
-import jobs            # noqa: E402
+import build_job     # noqa: E402
+import stages        # noqa: E402
 import store           # noqa: E402
 import page_fetcher    # noqa: E402
 import research_facts  # noqa: E402
@@ -68,8 +69,7 @@ MIN_FACTS_PER_BOOK = 2
 def isolate_output(out_dir: Path) -> None:
     books = out_dir / "books"
     (books / "sandboxes").mkdir(parents=True, exist_ok=True)
-    jobs.OUTPUT_DIR = books
-    jobs.SANDBOX_ROOT = books / "sandboxes"
+    stages.SANDBOX_ROOT = books / "sandboxes"
     store.OUTPUT_DIR = books
     store.LIBRARY_PATH = books / "library.json"
 
@@ -187,19 +187,19 @@ async def one_run(name: str, pr, run_i: int, args, embed, chat, key: str,
             print(f"    research: {ev.get('detail', '')[:120]}", flush=True)
 
     t0 = time.time()
-    real_agent = jobs.run_agent
+    real_agent = stages.run_agent
     if draft is not None:
-        jobs.run_agent = replay_agent(draft)
+        stages.run_agent = replay_agent(draft)
     try:
-        await jobs.run_generation(rec["id"], pr, list(pr.topics), emit, key, embed,
+        await build_job.run_generation(rec["id"], pr, list(pr.topics), emit, key, embed,
                                   style=args.style, target_words=LENGTHS[args.length], chat_provider=chat)
     finally:
-        jobs.run_agent = real_agent
+        stages.run_agent = real_agent
     book = store.get_book(rec["id"])
     if book["status"] != "ready":
         return {"status": book["status"], "errors": errors + [book.get("error", "")], "passed": False,
                 "targets": {"T1 ready": False}}
-    res = measure(jobs.OUTPUT_DIR, book["stem"], time.time() - t0)
+    res = measure(store.OUTPUT_DIR, book["stem"], time.time() - t0)
     res["errors"] = res["errors"] + errors
     res["stem"] = book["stem"]
     res["draft"] = "reused" if draft is not None else "written"
@@ -381,7 +381,7 @@ def main() -> None:
             try:
                 res = asyncio.run(one_run(name, pr, i, args, embed, chat, key, draft))
                 if draft is None and not args.new_drafts and res.get("stem"):
-                    draft = (jobs.OUTPUT_DIR / f"{res['stem']}.draft.md").read_text()
+                    draft = (store.OUTPUT_DIR / f"{res['stem']}.draft.md").read_text()
             except Exception as e:   # one broken run must not end the evaluation
                 res = {"status": "crashed", "errors": [f"{type(e).__name__}: {e}"], "passed": False,
                        "targets": {"T1 ready": False}}

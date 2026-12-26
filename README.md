@@ -373,7 +373,7 @@ For each cluster, the stories nearest the centroid (up to 8) are formatted into 
 
 ## Library & Background Generation
 
-**Files:** `store.py`, `jobs.py` (orchestrated from `app.py`)
+**Files:** `store.py`, `jobs.py`, `build_job.py`, `update_job.py`, `stages.py`, `build_record.py` (orchestrated from `app.py`)
 
 A beat book is a durable, listable thing — not a transient tab session. Two small modules provide that:
 
@@ -394,6 +394,8 @@ A limit: PDFs and web pages pass through a model at ingest, so two uploads of th
 Endpoints: `GET /folders`, `POST /folders`, `PATCH /folders/{id}` (rename), `DELETE /folders/{id}`; `PATCH /books/{id}` takes `folder_id`, or `null` to unfile.
 
 ### `jobs.py` — the generation queue
+
+`jobs.py` holds only the queue and its worker. The worker hands a build to `run_generation` in `build_job.py` and an update to `run_update` in `update_job.py`. The steps both share (web research, citations) are in `stages.py`, and the pieces that write the build record are in `build_record.py`.
 
 `POST /books` creates a record and enqueues a `BookJob` carrying the corpus and selected topics. A **single background worker** runs one book at a time (so concurrency stays within Anthropic's limits) via `run_generation(...)`, which drives the agent + research + citation pipeline through an `emit(event)` callback. `emit` appends every event to a per-job buffer **and** broadcasts to subscribers, so `WS /ws/books/{id}` can send a connecting tab a status snapshot, replay the buffered events, then stream live ones — with no gap or duplicate, and full re-attach after a refresh. If the job already finished, the socket synthesizes the terminal event from the durable `library.json` record.
 
@@ -433,7 +435,7 @@ The writing agent uses Anthropic [tool use](https://docs.claude.com/en/docs/agen
 - After the draft, the **research step** (`research_agent.py`, Claude Sonnet 5.6 by default) submits web facts with verbatim quotes; the app checks and inserts them. See [How web research works](#how-web-research-works).
 - Finally `citation_matcher.py` embeds source passages and beat-book claims (with the configured embedding model) and matches each claim back to its source, and `claim_evidence.py` runs the checks beyond similarity. Together they produce the `<stem>.json` + `<stem>_sources.json` the reader uses. Each claim is labeled: matched to the corpus, added by web research, analysis, a tip, or unsourced with a reason.
 - **Story ideas already in the coverage.** The agent reads only a share of the stories, so an idea could repeat a story it never opened. Two things guard against that. When it is asked to write, the agent gets the date and headline of every story in the selected topics, up to 400, and is told to drop an idea the coverage has already done or to frame it as a follow-up. After the book is written, `idea_check.py` compares each idea in "Story Ideas & Angles" with the closest passages of up to four stories, and the small model (Haiku 4.5, or the Ollama model) says whether a story already did it, did part of it, or did not. For the first two it must quote the story, and the app checks the quote is there; a verdict without one is dropped. The reader marks a covered idea "Already covered" and opens the story at the quote; ideas a story answers only in part are listed in the build record, not marked. The idea's text is never changed, since a follow-up can still be worth doing and the model can be wrong. The build record lists every verdict.
-- `jobs.py` writes `<stem>.manifest.json`, the book's build record. See [The Reader](#sourcing-and-transparency).
+- `build_job.py` writes `<stem>.manifest.json`, the book's build record. See [The Reader](#sourcing-and-transparency).
 - **Custom instructions.** The topic screen has an optional box for the reporter's own direction, up to 2,000 characters: what the material is ("these are audit reports, not news stories") or what the book should be ("an evaluation of gaps in this coverage"). The writing agent gets it while exploring and writing, and it takes precedence over the default structure, length and style. Trimming is told to cut what serves it last, and web research uses it to decide which gaps matter. It is kept on the book's record, so **Add stories** and **Refresh web research** follow it too. It cannot change where facts come from: the citation checks, the quote checks on web facts and the rule that an update keeps existing text all still apply. "How this book was made" shows the text. See `custom_instructions.py`.
 - The writing agent only sees stories in the topics the reporter selected. `view_topics`, `read_story` and `search_stories` are all scoped to them.
 
@@ -502,7 +504,11 @@ beat-book/
 ├── pipeline.py             # NLP pipeline — embedding, UMAP, HDBSCAN, LLM labeling
 ├── store.py                # Library index (output/library.json) — CRUD + unique stems
 ├── source_groups.py        # Which books were built from the same stories
-├── jobs.py                 # Background generation queue — BookJob, run_generation, worker
+├── jobs.py                 # Background generation queue — BookJob and the worker
+├── build_job.py            # run_generation: write, trim, research, cite, record
+├── update_job.py           # run_update: add stories or refresh web research
+├── stages.py               # Steps a build and an update share: research, citations
+├── build_record.py         # Filling in and writing the build record (manifest)
 ├── agent.py                # Writing agent — tool definitions, system prompt, agent loop
 ├── research_agent.py       # Research step: search, fetch, submit quoted facts
 ├── research_facts.py       # Checks quotes against pages; inserts accepted facts
