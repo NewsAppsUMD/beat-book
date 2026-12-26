@@ -2100,7 +2100,6 @@ a:focus-visible {
   color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent);
   border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 3px; cursor: pointer;
 }
-.idea-badge.idea-partial { color: var(--text-muted); background: var(--bg-muted); border: 1px dashed var(--border-strong); }
 .idea-badge:hover { filter: brightness(0.96); }
 .idea-quote { margin: 0.5rem 0; padding-left: 0.7rem; border-left: 3px solid var(--border-strong); font-size: 0.9rem; color: var(--text); }
 .bt-ideas { margin: 0.4rem 0 0; padding-left: 1.1rem; }

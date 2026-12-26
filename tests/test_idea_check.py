@@ -162,11 +162,15 @@ def test_a_verdict_without_a_real_quote_is_dropped():
         assert not any("idea_check" in e for e in entries["entries"])
 
 
-def test_a_partial_verdict_is_kept_as_partial():
+def test_a_partial_verdict_is_recorded_but_not_marked_in_the_book():
+    # On a 259-story set the model called six of seven ideas partial, each for the
+    # story the idea grew from. A mark on nearly every idea says nothing.
     entries = _entries(IDEA_LICENSES)
-    info = _check(entries, Judge([{"id": 0, "verdict": "partial", "story": "a",
-                                   "quote": "The state named the first twelve cannabis license winners on Monday."}]))
-    assert info["partial"] == 1 and ic.ideas_in(entries)[0][0]["idea_check"]["verdict"] == "partial"
+    quote = "The state named the first twelve cannabis license winners on Monday."
+    info = _check(entries, Judge([{"id": 0, "verdict": "partial", "story": "a", "quote": quote}]))
+    assert info["partial"] == 1 and not any("idea_check" in e for e in entries["entries"])
+    assert info["results"][0]["article_title"] == "Who won the cannabis licenses" and info["results"][0]["quote"] == quote
+    assert "makes it open, not partial" in ic._PROMPT
 
 
 def test_the_check_never_fails_a_build():

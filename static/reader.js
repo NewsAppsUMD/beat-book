@@ -391,10 +391,9 @@
 
     if (matchInfo && matchInfo.idea) {
       const c = matchInfo.idea;
-      const whole = c.verdict === 'covered';
       claimCardHtml = `
         <div class="cited-claim-card idea-card fade-in" style="animation-delay: 0.08s">
-          <div class="cited-claim-label">${whole ? 'This story may already have done the idea:' : 'This story did part of the idea:'}</div>
+          <div class="cited-claim-label">This story may already have done the idea:</div>
           <div class="cited-claim-text">${escapeHtml(String(c.idea || '').replace(/[*_`]+/g, ''))}</div>
           <blockquote class="idea-quote">${escapeHtml(c.quote || '')}</blockquote>
           <div class="match-strength">A model judged this from the passage quoted above, which the app found in this story. It can be wrong, and a follow-up can still be worth doing. Nothing in the book was changed.</div>
@@ -768,8 +767,8 @@
     if (!judged) return `${fmtNum(ic.ideas)} ideas; the check did not run${(ic.errors || []).length ? `: ${escapeHtml(ic.errors[0])}` : ''}.`;
     const hits = (ic.results || []).filter(r => r.verdict !== 'open');
     const dropped = ic.unverified ? ` ${fmtNum(ic.unverified)} more ${ic.unverified === 1 ? 'was' : 'were'} called covered, but the quote was not in the story, so ${ic.unverified === 1 ? 'it counts' : 'they count'} as open.` : '';
-    return `${escapeHtml(ic.model || 'A model')} compared ${fmtNum(judged)} ideas with the closest stories: ${fmtNum(ic.covered || 0)} already covered, ${fmtNum(ic.partial || 0)} partly, ${fmtNum(ic.open || 0)} open.${dropped}`
-      + (hits.length ? `<ul class="bt-ideas">${hits.map(r => `<li><strong>${r.verdict === 'covered' ? 'Covered' : 'Partly'}:</strong> ${escapeHtml(String(r.idea || '').replace(/[*_`]+/g, '').slice(0, 110))}… <span class="bt-muted">in “${escapeHtml(r.article_title || 'Untitled')}”</span></li>`).join('')}</ul>` : '');
+    return `${escapeHtml(ic.model || 'A model')} compared ${fmtNum(judged)} ideas with the closest stories: ${fmtNum(ic.covered || 0)} already covered and marked in the book, ${fmtNum(ic.partial || 0)} that a story answers in part, ${fmtNum(ic.open || 0)} open.${dropped}`
+      + (hits.length ? `<ul class="bt-ideas">${hits.map(r => `<li><strong>${r.verdict === 'covered' ? 'Covered' : 'In part'}:</strong> ${escapeHtml(String(r.idea || '').replace(/[*_`]+/g, '').slice(0, 110))}… <span class="bt-muted">in “${escapeHtml(r.article_title || 'Untitled')}”</span></li>`).join('')}</ul>` : '');
   }
 
   async function openManifest() {
@@ -981,9 +980,9 @@
     return `No source found. ${base}${detail} Check it before relying on it.`;
   }
 
+  // Only a fully covered idea is marked. Partial verdicts are in the build record.
   const IDEA_VERDICT = {
     covered: { label: 'Already covered', title: 'A story in this book\'s coverage appears to have done this idea already. Open it to check.' },
-    partial: { label: 'Builds on a story', title: 'A story in this book\'s coverage did part of this. Open it to see what is left.' },
   };
   let ideaChecks = [];
 
@@ -1007,7 +1006,7 @@
     if (entry.passthrough || !prov) return cite ? `${content}${cite}` : content;
     let badge = prov === 'web' ? `[[WEB:${entry.web_basis || 'unknown'}:${webSupportId(entry)}]]` : '';
     // A story idea the coverage has already done, in whole or in part.
-    if (entry.idea_check && entry.idea_check.article_id) {
+    if (entry.idea_check && entry.idea_check.article_id && IDEA_VERDICT[entry.idea_check.verdict]) {
       ideaChecks.push({ ...entry.idea_check, idea: entry.content });
       badge += `[[IDEA:${ideaChecks.length - 1}]]`;
     }

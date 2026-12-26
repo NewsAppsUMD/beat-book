@@ -10,7 +10,10 @@ then reads the idea beside the closest stories and says whether one of them
 already did it ("covered"), did part of it ("partial"), or none did
 ("open"). For covered and partial it must quote the story, and the quote is
 checked against the story's text; a verdict whose quote is not there is
-dropped. The reader marks the idea and links the story. The idea's text is
+dropped. The reader marks a covered idea and links the story. A partial
+one is listed in the build record only: on a 259-story set the model called
+six of seven ideas partial, each for the story the idea grew from, and a
+mark on nearly every idea tells a reporter nothing. The idea's text is
 never changed or removed: a follow-up to an existing story can still be a
 good idea, and the model can be wrong.
 
@@ -68,11 +71,14 @@ coverage has already done it:
 
 - covered: one of the stories already reports what the idea proposes to find \
 out or do. A reporter who pitched it would be told "we ran that".
-- partial: a story reports part of it, and the idea asks for more than the \
-story gives.
-- open: none of the stories does it. A story that is only about the same \
-subject, or that states the facts the idea starts from, does not make it \
-covered; most ideas build on what was reported.
+- partial: a story already answers part of the question the idea asks. If \
+the idea asks which states lose money and a story names some of them, that \
+is partial.
+- open: none of the stories answers any of it. This is the usual case. An \
+idea normally starts from something the coverage reported and asks what \
+comes next; the story it starts from makes it open, not partial. If the \
+idea asks which states lose money and a story only says some states will, \
+that is open.
 
 For covered and partial, give the story's letter and copy one sentence from \
 its excerpt, exactly as written, that shows it. Call judge_ideas once with a \
@@ -185,8 +191,9 @@ def _quote_offset(quote: str, content: str) -> Optional[int]:
 def check_story_ideas(entries: dict, source_index: Dict[str, Any], embed_client: Any,
                       provider: Any) -> Dict[str, Any]:
     """Mark each story idea the coverage has already done, in place: the
-    idea's entries get ``idea_id`` and its first entry gets ``idea_check``.
-    Returns a record for the build manifest. Never raises."""
+    idea's entries get ``idea_id``, and the first entry of a covered idea
+    gets ``idea_check``. Returns a record for the build manifest, which also
+    lists the partial verdicts. Never raises."""
     info: Dict[str, Any] = {"model": getattr(provider, "label_model", ""), "ideas": 0,
                             "covered": 0, "partial": 0, "open": 0, "unverified": 0,
                             "results": [], "errors": []}
@@ -257,7 +264,7 @@ def check_story_ideas(entries: dict, source_index: Dict[str, Any], embed_client:
                         result["quote_offset"] = offset
             info[result["verdict"]] += 1
             info["results"].append(result)
-            if result["verdict"] != "open":
+            if result["verdict"] == "covered":
                 ideas[n][0]["idea_check"] = {k: result[k] for k in
                                              ("verdict", "article_id", "article_title", "article_date",
                                               "quote", "quote_offset") if k in result}
