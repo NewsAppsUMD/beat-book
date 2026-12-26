@@ -360,7 +360,7 @@
       const thresholdNote = calibration && typeof calibration.threshold === 'number'
         ? ` The cutoff for this book is ${fmtSim(calibration.threshold)}.` : '';
       const strengthHtml = isNear
-        ? `<div class="match-strength"><span class="sim-dot sim-anchor" aria-hidden="true"></span>Match strength ${fmtSim(matchInfo.similarity)}, just below this book's cutoff${calibration && typeof calibration.threshold === 'number' ? ` of ${fmtSim(calibration.threshold)}` : ''}. It is cited because the passage also contains ${escapeHtml((matchInfo.anchors || []).join(', '))}, highlighted below. That is weaker evidence than a match above the cutoff, and it is not a fact check.</div>`
+        ? `<div class="match-strength"><span class="sim-dot sim-anchor" aria-hidden="true"></span>Match strength ${fmtSim(matchInfo.similarity)}, just below this book's cutoff${calibration && typeof calibration.threshold === 'number' ? ` of ${fmtSim(calibration.threshold)}` : ''}. It is cited because the passage ${matchInfo.nearBasis === 'wording' ? 'shares most of the claim’s wording' : `also contains ${escapeHtml((matchInfo.anchors || []).join(', '))}`}, highlighted below. That is weaker evidence than a match above the cutoff, and it is not a fact check.</div>`
         : isOutcome
         ? `<div class="match-strength"><span class="sim-dot sim-anchor" aria-hidden="true"></span>Cited for the outcome it states. The highlighted sentence in this story reports it. It is not a fact check.</div>`
         : isAnchor
@@ -1355,7 +1355,7 @@
         similarity: primary.similarity, claimText: plainClaim(entries[i]),
         highlights: primary.highlights || [], supports: entries[i].supports || [primary],
         provenance: entries[i].provenance || 'corpus',
-        matchType: primary.match_type || 'embedding', anchors: primary.anchors || [],
+        matchType: primary.match_type || 'embedding', nearBasis: primary.near_basis || '', anchors: primary.anchors || [],
       };
       if (!sourcesByKey[key]) sourcesByKey[key] = { key, primary, numbers: [], firstSeen: number, claimText: entries[i].content || '' };
       sourcesByKey[key].numbers.push(number);
@@ -1397,7 +1397,7 @@
       const isOutcome = c && c.matchType === 'outcome';
       const isNear = c && c.matchType === 'near';
       const band = isAnchor || isOutcome || isNear ? 'sim-anchor' : (c ? simBand(c.similarity) : 'sim-unknown');
-      const strength = isNear ? ` · just below the cutoff (${fmtSim(c.similarity)}), confirmed by a shared detail`
+      const strength = isNear ? ` · just below the cutoff (${fmtSim(c.similarity)}), confirmed by ${c.nearBasis === 'wording' ? 'shared wording' : 'a shared detail'}`
         : isOutcome ? ' · reports the outcome it states'
         : isAnchor ? ' · matched on names, figures and dates'
         : (c && typeof c.similarity === 'number' ? ` · ${SIM_BAND_LABEL[band]} (${fmtSim(c.similarity)})` : '');

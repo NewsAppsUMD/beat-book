@@ -1,5 +1,22 @@
 # Beat Book Builder — Changelog
 
+## Session: December 26, 2026 — Near matches cited on shared wording
+
+- Asked why a book of long reports on one subject left so many facts unsupported. Most missed the cutoff narrowly: in five saved books, 79 of 136 unsupported claims were within 0.10 of it.
+- Lowering the cutoff was tested and rejected. Read by hand, the nearest passage for those claims was wrong about as often as it was right.
+- New rule in `add_near_evidence`: a near-cutoff passage is cited when it has at least 75% of the claim's key words (six or more), every number and date in the claim, and any outcome the claim states.
+- On the five books it cited 8 more claims; 7 were supported and 1 was wrong.
+- The reader says "confirmed by shared wording" for these. The citation carries `near_basis: "wording"`.
+
+## Session: December 26, 2026 — Names with initials kept in one claim
+
+- The sentence splitter cut a claim at an initial: "Nathan J." and "Anderson of the GAO…" were cited separately, and a piece of ten characters or fewer, such as "George W.", was dropped from the book's claims.
+- Initials are now kept with the name: one initial before a capitalized word ("Franklin D. Roosevelt", "J. Edgar Hoover") and initials run together ("J.B. Pritzker").
+- A sentence can still end in a single letter. "Plan B. The council objected" splits, because the next word is one that usually opens a sentence.
+- Case names stay whole ("Loper Bright v. Raimondo").
+- "No." is an abbreviation only before a number. "The answer was no. The council…" used to be read as one sentence.
+- 13 of 22 books on disk split differently under the new rules. A book picks them up when it is rebuilt or updated.
+
 ## Session: December 25, 2026 — The modules grouped into a package
 
 - The 31 Python modules that sat in the repository root are now the `beatbook` package, in seven folders: `providers`, `corpus`, `writing`, `research`, `citations`, `library` and `jobs`. The web server is `beatbook/app.py`.

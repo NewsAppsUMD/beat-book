@@ -220,9 +220,44 @@ def test_near_cutoff_passage_is_cited_only_with_a_distinctive_detail():
     assert "Mansueto" in marked
 
 
+POND = ("During this time, the site generated massive amounts of tailings. Tailings were stored in an unlined "
+        "pond, and as a result, the surrounding groundwater has become contaminated with uranium and ammonia, "
+        "threatening the nearby Colorado River.")
+
+
+def test_near_cutoff_passage_that_shares_the_claims_wording_is_cited():
+    # No distinctive name, figure or date, but the passage says the same thing in the same words.
+    e = _near_entry("Tailings stored in an unlined pond contaminated groundwater with uranium and ammonia.",
+                    ("story-0", POND))
+    assert ce.add_near_evidence(e, _index()) == 1
+    sup = e["entries"][0]["supports"][0]
+    assert sup["match_type"] == "near" and sup["near_basis"] == "wording"
+    assert {"tailings", "unlined", "pond"} <= set(sup["anchors"])
+    assert {POND[h["char_offset"]:h["char_offset"] + h["char_length"]].lower() for h in sup["highlights"]} >= {"pond", "uranium"}
+
+
+def test_shared_wording_is_not_enough_with_a_different_figure_or_a_missing_outcome():
+    passage = ("The combined costs for the eight most expensive capital asset projects grew by more than "
+               "$2 billion since 2022.")
+    same = _near_entry("Combined costs for the eight most expensive projects had grown by more than $2 billion.",
+                       ("story-0", passage))
+    other = _near_entry("Combined costs for the eight most expensive projects had grown by more than $9 billion.",
+                        ("story-0", passage))
+    assert ce.add_near_evidence(same, _index()) == 1
+    assert ce.add_near_evidence(other, _index()) == 0
+    # "passed" is an outcome, and the passage only says a vote is planned.
+    outcome = _near_entry("The annual defense policy bill passed the House but is stalled in the Senate.",
+                          ("story-0", "The annual defense policy bill is a must-pass measure. The House is set to "
+                                      "vote on the defense bill next week, and the Senate has not scheduled it."))
+    assert ce.add_near_evidence(outcome, _index()) == 0
+    # Too few words to judge.
+    short = _near_entry("Many residents opposed him.", ("story-0", "He is an ally who many residents oppose."))
+    assert ce.add_near_evidence(short, _index()) == 0
+
+
 def test_near_cutoff_passage_with_only_common_words_is_not_cited():
     e = _near_entry("The Bears met Chicago lawmakers about Hammond again.",
-                    ("story-1", STORIES[1]["content"][:150]))
+                    ("story-1", "The Bears are weighing a stadium in Hammond. Fans in Chicago want the Bears to stay."))
     assert ce.add_near_evidence(e, _index()) == 0
     assert e["entries"][0]["provenance"] == "unsupported" and "near_supports" not in e["entries"][0]
 
@@ -265,3 +300,27 @@ def test_plural_titles_do_not_split_sentences():
         "A coalition including Reps. Chuy García and Delia Ramirez wants it.",
         "State Sens. Ryan Mishler and Rick Niemeyer backed it.",
         "Atty. Gen. Kwame Raoul sued."]
+
+
+def test_an_initial_in_a_name_does_not_end_the_sentence():
+    # "Nathan J." and "Anderson of the GAO…" were cited as two claims, and a
+    # short piece like "George W." was dropped from the book's claims entirely.
+    assert cm.split_into_sentences(
+        "The report was written by Nathan J. Anderson of the GAO. George W. Bush and Franklin D. Roosevelt "
+        "both visited. Gov. J.B. Pritzker signed the bill. J. Edgar Hoover ran the bureau.") == [
+        "The report was written by Nathan J. Anderson of the GAO.",
+        "George W. Bush and Franklin D. Roosevelt both visited.",
+        "Gov. J.B. Pritzker signed the bill.",
+        "J. Edgar Hoover ran the bureau."]
+    assert cm.split_into_sentences(
+        "The setting changed with the 2024 decision in *Loper Bright v. Raimondo*, which ended deference.") == [
+        "The setting changed with the 2024 decision in *Loper Bright v. Raimondo*, which ended deference."]
+
+
+def test_a_sentence_can_still_end_in_a_single_letter_or_in_no():
+    assert cm.split_into_sentences("The agency chose Plan B. The council objected to the plan.") == [
+        "The agency chose Plan B.", "The council objected to the plan."]
+    assert cm.split_into_sentences("The answer from the board was no. The council voted anyway.") == [
+        "The answer from the board was no.", "The council voted anyway."]
+    assert cm.split_into_sentences("Bill No. 7 passed the committee. It goes to the floor next.") == [
+        "Bill No. 7 passed the committee.", "It goes to the floor next."]

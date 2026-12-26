@@ -42,6 +42,11 @@ DISTINCTIVE_MAX_SHARE = 0.3
 # The window must also share this much of the claim's other key words, so
 # names and figures appearing near each other by chance don't count.
 MIN_CONTEXT_OVERLAP = 0.3
+# A near-cutoff passage with no distinctive detail is still cited when it
+# shares this much of the claim's key words, compared by their first
+# letters ("oppose" and "opposed"). Shorter claims have too few words to judge.
+NEAR_WORDING_SHARE = 0.75
+NEAR_WORDING_MIN_WORDS = 6
 # Evidence must sit within this many consecutive passages (~100 words each).
 WINDOW_PASSAGES = 2
 
@@ -565,10 +570,33 @@ def add_anchor_evidence(entries: dict, source_index: Dict[str, Any]) -> int:
 # figure or date on its own, or at least two names. One name alone ("HUD",
 # "Parker") turns up in too many passages about the same subject.
 
+def _shared_wording(claim: str, anchors: Dict[str, List], passage: str) -> Optional[List[str]]:
+    """The claim's key words found in the passage, if they are most of the
+    claim and the passage also has every figure, year and date in it and
+    states any outcome the claim does ("the bill passed"). None otherwise."""
+    words = list(dict.fromkeys(key_words(claim)))
+    if len(words) < NEAR_WORDING_MIN_WORDS:
+        return None
+    norm = normalize_for_quote(passage)
+    digits = norm.replace(",", "")
+    # Every number counts here, single digits too: "$2 billion" is not "$9 billion".
+    numbers = [n.replace(",", "") for n in re.findall(r"\d[\d,]*(?:\.\d+)?", _split_dates(claim)[0])]
+    if not (all(_has_word(digits, f) for f in anchors["figures"] + anchors["years"] + numbers)
+            and all(_date_in(norm, m, d) for m, d in anchors["dates"])):
+        return None
+    outcomes = outcomes_in(claim)
+    if outcomes and len(_kinds_stated(outcomes, passage, claim)) < len(outcomes):
+        return None
+    stems = {w[:5] for w in key_words(passage)}
+    shared = [w for w in words if w[:5] in stems]
+    return shared if len(shared) / len(words) >= NEAR_WORDING_SHARE else None
+
+
 def add_near_evidence(entries: dict, source_index: Dict[str, Any]) -> int:
     """Cite an unsupported factual claim to a near-cutoff passage (the
     matcher's `near_supports`) that contains a distinctive figure or date
-    from the claim, or two of its distinctive names. Run it after
+    from the claim, or two of its distinctive names, or that shares most
+    of the claim's wording. Run it after
     classify_claims, so questions and tips stay uncited. Removes
     `near_supports` from every entry. Returns how many claims gained a
     citation."""
@@ -593,8 +621,6 @@ def add_near_evidence(entries: dict, source_index: Dict[str, Any]) -> int:
                if share("f:" + f, lambda t, f=f: _has_word(t.replace(",", ""), f)) <= DISTINCTIVE_MAX_SHARE]
             + [("date", (m, d)) for m, d in anchors["dates"]
                if share(f"d:{m}{d}", lambda t, m=m, d=d: _date_in(t, m, d)) <= DISTINCTIVE_MAX_SHARE])
-        if not details:
-            continue
         kept = []
         for sup in near:
             norm = normalize_for_quote(sup.get("passage_text", ""))
@@ -610,6 +636,14 @@ def add_near_evidence(entries: dict, source_index: Dict[str, Any]) -> int:
                        "anchors": [v if isinstance(v, str) else f"{v[0]} {v[1]}" for v in found],
                        "highlights": _highlights(sup.get("passage_text", ""), sup.get("passage_offset", 0), one)}
                 kept.append(sup)
+                continue
+            shared = _shared_wording(e.get("content", ""), anchors, sup.get("passage_text", ""))
+            if shared:
+                written = [w for w in shared if _has_word(norm, w)]
+                kept.append({**sup, "match_type": "near", "near_basis": "wording", "anchors": written,
+                             "highlights": _highlights(
+                                 sup.get("passage_text", ""), sup.get("passage_offset", 0),
+                                 {"names": written, "figures": [], "years": [], "dates": []})})
         if kept:
             e["supports"] = kept
             e["provenance"] = "corpus"
