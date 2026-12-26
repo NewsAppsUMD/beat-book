@@ -45,6 +45,7 @@ from typing import Callable, List, Dict, Any, Optional, Tuple
 
 import numpy as np
 
+from beatbook.citations.sentences import mask_dots, unmask
 from beatbook.providers.embed_client import EmbedClient
 
 # Progress callback signature: (stage_label, fraction_0_to_1, detail)
@@ -101,77 +102,6 @@ LOO_TOP_HIGHLIGHTS = 2           # how many sub-windows to surface in the UI
 # SENTENCE SPLITTER (beat-book side)
 # ─────────────────────────────────────────────────────────────────────────────
 
-_ABBREVIATIONS = [
-    (r"\bMr\.", "Mr<<DOT>>"),
-    (r"\bMrs\.", "Mrs<<DOT>>"),
-    (r"\bMs\.", "Ms<<DOT>>"),
-    (r"\bDr\.", "Dr<<DOT>>"),
-    (r"\bProf\.", "Prof<<DOT>>"),
-    (r"\bSr\.", "Sr<<DOT>>"),
-    (r"\bJr\.", "Jr<<DOT>>"),
-    (r"\bvs\.", "vs<<DOT>>"),
-    (r"\bv\.", "v<<DOT>>"),       # case names: "Loper Bright v. Raimondo"
-    (r"\betc\.", "etc<<DOT>>"),
-    (r"\bInc\.", "Inc<<DOT>>"),
-    (r"\bLtd\.", "Ltd<<DOT>>"),
-    (r"\bCo\.", "Co<<DOT>>"),
-    (r"\bCorp\.", "Corp<<DOT>>"),
-    (r"\bSt\.", "St<<DOT>>"),
-    (r"\bAve\.", "Ave<<DOT>>"),
-    (r"\bBlvd\.", "Blvd<<DOT>>"),
-    (r"\bRd\.", "Rd<<DOT>>"),
-    (r"\bPh\.D\.", "Ph<<DOT>>D<<DOT>>"),
-    (r"\bM\.D\.", "M<<DOT>>D<<DOT>>"),
-    (r"\bB\.A\.", "B<<DOT>>A<<DOT>>"),
-    (r"\bB\.S\.", "B<<DOT>>S<<DOT>>"),
-    (r"\bM\.A\.", "M<<DOT>>A<<DOT>>"),
-    (r"\bM\.S\.", "M<<DOT>>S<<DOT>>"),
-    (r"\bU\.S\.", "U<<DOT>>S<<DOT>>"),
-    (r"\bU\.K\.", "U<<DOT>>K<<DOT>>"),
-    (r"\bD\.C\.", "D<<DOT>>C<<DOT>>"),
-    (r"\ba\.m\.", "a<<DOT>>m<<DOT>>"),
-    (r"\bp\.m\.", "p<<DOT>>m<<DOT>>"),
-    (r"\bVol\.", "Vol<<DOT>>"),
-    (r"\bGen\.", "Gen<<DOT>>"),
-    (r"\bSgt\.", "Sgt<<DOT>>"),
-    (r"\bLt\.", "Lt<<DOT>>"),
-    (r"\bCapt\.", "Capt<<DOT>>"),
-    (r"\bCol\.", "Col<<DOT>>"),
-    (r"\bRev\.", "Rev<<DOT>>"),
-    (r"\bSens\.", "Sens<<DOT>>"),   # "Reps. Chuy García and Delia Ramirez"
-    (r"\bReps\.", "Reps<<DOT>>"),
-    (r"\bSen\.", "Sen<<DOT>>"),
-    (r"\bRep\.", "Rep<<DOT>>"),
-    (r"\bAtty\.", "Atty<<DOT>>"),
-    (r"\bDept\.", "Dept<<DOT>>"),
-    (r"\bGov\.", "Gov<<DOT>>"),
-    (r"\bAld\.", "Ald<<DOT>>"),   # Chicago alderpersons: "Ald. Walter Burnett"
-    (r"\bSupt\.", "Supt<<DOT>>"),
-]
-
-
-# "No. 7" is an abbreviation; "The answer was no. The council…" is not. Matched
-# with its case, and only before a number.
-_NUMBER_ABBREV_RE = re.compile(r"\bNo\.(?=\s*\d)")
-# Initials run together: "J.B. Pritzker", "F.B.I.".
-_INITIALS_RUN_RE = re.compile(r"\b(?:[A-Z]\.){2,}")
-# One initial before a capitalized word: "Nathan J. Anderson", "J. Edgar Hoover".
-# A sentence can also end in a single letter ("Plan B. The council objected"),
-# so the word after it must not be one that usually opens a sentence.
-_INITIAL_RE = re.compile(r"(?<![\w.])([A-Z])\.(?=\s+([A-Z][\w'’-]*))")
-_SENTENCE_OPENERS = frozenset("""
-    The A An He She It They We You I This That These Those There Here But And Or So Yet
-    In On At By For From With Without When While After Before If As Since Under Over During
-    Until Although Because Meanwhile However Still Also Then Now His Her Its Their Our My
-    No Not Both Neither Either Each Some Many Most All Several Few What Who Why How Where
-    Which Whether Once Instead Later Earlier Today Yesterday Tomorrow Last Next
-""".split())
-
-
-def _protect_initial(match: "re.Match") -> str:
-    return match.group(0) if match.group(2) in _SENTENCE_OPENERS else f"{match.group(1)}<<DOT>>"
-
-
 def split_into_sentences(text: str) -> List[str]:
     """Split text into sentences, preserving common abbreviations and the
     initials in a name."""
@@ -180,19 +110,8 @@ def split_into_sentences(text: str) -> List[str]:
 
     text = re.sub(r"\s+", " ", text).strip()
 
-    protected = text
-    for pattern, replacement in _ABBREVIATIONS:
-        protected = re.sub(pattern, replacement, protected, flags=re.IGNORECASE)
-
-    protected = _NUMBER_ABBREV_RE.sub("No<<DOT>>", protected)
-    protected = _INITIALS_RUN_RE.sub(lambda m: m.group(0).replace(".", "<<DOT>>"), protected)
-    protected = _INITIAL_RE.sub(_protect_initial, protected)
-
-    # Protect decimals (3.5, $10.99)
-    protected = re.sub(r"(\d)\.(\d)", r"\1<<DOT>>\2", protected)
-
-    sentences = re.split(r"(?<=[.!?])\s+(?=[A-Z\"'])", protected)
-    sentences = [s.replace("<<DOT>>", ".").strip() for s in sentences]
+    sentences = re.split(r"(?<=[.!?])\s+(?=[A-Z\"'])", mask_dots(text))
+    sentences = [unmask(s).strip() for s in sentences]
     return [s for s in sentences if s and len(s) > 10]
 
 

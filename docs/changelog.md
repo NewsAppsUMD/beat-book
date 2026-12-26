@@ -1,5 +1,14 @@
 # Beat Book Builder — Changelog
 
+## Session: December 26, 2026 — One set of sentence rules for every splitter
+
+- Four places cut text into sentences, each with its own rules. The initials fix had reached only the claim splitter.
+- New `beatbook/citations/sentences.py` holds the rules: `mask_dots` hides each period that doesn't end a sentence (titles, abbreviations, initials, decimals, "No. 7", "Dec. 12"). The claim splitter, the story-sentence splitter, the name finder and the quote splitter all call it.
+- The story-sentence splitter ended a sentence at every decimal: "$63.1 billion" became "$63." and "1 billion". It feeds the outcome and contradiction checks and the numbered sentences given to a local research model. 258 of 734 saved stories split differently now.
+- The name finder dropped a surname after an initial ("Matthew J. Fader") and a name after a title ("Gov. Braun"). 44 of 2,473 saved claims gain names.
+- The quote splitter cut a web quote after "Sens.", "Rep." and "U.S.". 33 of 167 saved quotes split differently.
+- The claim splitter is unchanged: 0 of 2,512 saved lines differ.
+
 ## Session: December 26, 2026 — Near matches cited on shared wording
 
 - Asked why a book of long reports on one subject left so many facts unsupported. Most missed the cutoff narrowly: in five saved books, 79 of 136 unsupported claims were within 0.10 of it.

@@ -518,6 +518,7 @@ beat-book/
 │   ├── citations/
 │   │   ├── citation_matcher.py # Matches beat-book claims back to source sentences
 │   │   ├── claim_evidence.py   # Checks beyond similarity: anchors, near matches, outcomes, contradictions
+│   │   ├── sentences.py        # Which periods end a sentence; shared by every splitter
 │   │   └── idea_check.py       # Marks story ideas the coverage has already done
 │   ├── jobs/
 │   │   ├── worker.py           # Background generation queue — BookJob and the worker

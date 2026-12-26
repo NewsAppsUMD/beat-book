@@ -31,6 +31,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from beatbook.citations.citation_matcher import _is_markdown_list_item, _is_markdown_table_row, _plain_text
+from beatbook.citations.sentences import mask_dots, unmask
 
 MIN_QUOTE_CHARS = 25
 # A quote may be several verbatim passages from the same page, joined with
@@ -113,7 +114,7 @@ def locate_quote(quote: str, page_text: str) -> Tuple[Optional[List[str]], str]:
         if found(piece):
             parts.append(_trim(piece))
         else:
-            parts.extend(_trim(x) for x in _SENTENCE_SPLIT_RE.split(piece) if _trim(x))
+            parts.extend(_trim(unmask(x)) for x in _SENTENCE_SPLIT_RE.split(mask_dots(piece)) if _trim(x))
     if len(parts) < 2:
         return None, ("the quote does not appear on that page. Copy it exactly from the "
                       "page text you fetched, without rewording.")

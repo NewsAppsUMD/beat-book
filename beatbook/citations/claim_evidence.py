@@ -29,6 +29,7 @@ import json
 import re
 from typing import Any, Dict, List, Optional
 
+from beatbook.citations.sentences import mask_dots, unmask
 from beatbook.research.research_facts import (_STOPWORDS, _split_dates, dates_implied_by, figures_in, key_words,
                             normalize_for_quote)
 
@@ -78,7 +79,8 @@ def names_in(claim: str) -> List[str]:
     out: List[str] = []
     # A dash or colon starts a new clause too: in "**Tinaglia** — Skeptical
     # of the plan", "Skeptical" opens the description.
-    for sent in re.split(r"(?<=[.!?])\s+|\s+[—–]\s+|:\s+", text):
+    for sent in re.split(r"(?<=[.!?])\s+|\s+[—–]\s+|:\s+", mask_dots(text)):
+        sent = unmask(sent)
         tokens = [t.rstrip(".-") for t in re.findall(r"[A-Za-z][A-Za-z'’.-]*", sent)]
         for i, tok in enumerate(tokens):
             if not _CAP_RE.fullmatch(tok) or re.search(r"-[a-z]", tok):
@@ -221,12 +223,6 @@ _EVENT_YEAR_RE = re.compile(
 
 
 _SENTENCE_RE = re.compile(r"[^.!?\n]+(?:[.!?]+[\"'”’)]*|\n|$)")
-# A period after these doesn't end a sentence ("Larry Rogers Jr., won ...").
-_ABBREV_END = re.compile(
-    r"(?:\b(?:Jr|Sr|Mr|Mrs|Ms|Dr|St|Gov|Sen|Sens|Rep|Reps|Ald|Gen|Lt|Col|Capt|Sgt|Supt|Atty|Dept|"
-    r"Inc|Co|Corp|Ave|Blvd|No|Vol|Rev|Prof|vs|etc|Jan|Feb|Mar|Apr|Aug|Sept|Sep|Oct|Nov|Dec)|"
-    r"\b[A-Z]|\b[A-Z]\.[A-Z]|\b[ap]|\b[ap]\.m)\.$")
-
 
 class _Span:
     """A sentence's text and position, shaped like a regex match."""
@@ -246,14 +242,8 @@ class _Span:
 def _sentences(text: str) -> List[_Span]:
     """Sentences of `text` with their offsets, not split after a title or
     initial ("Gov. JB Pritzker", "Larry Rogers Jr., won")."""
-    spans: List[List[int]] = []
-    for m in _SENTENCE_RE.finditer(text or ""):
-        if spans and _ABBREV_END.search(text[spans[-1][0]:spans[-1][1]].rstrip()) \
-                and not text[spans[-1][1] - 1:spans[-1][1]] == "\n":
-            spans[-1][1] = m.end()
-        else:
-            spans.append([m.start(), m.end()])
-    return [_Span(text, a, b) for a, b in spans]
+    text = text or ""
+    return [_Span(text, m.start(), m.end()) for m in _SENTENCE_RE.finditer(mask_dots(text))]
 
 
 def _sentence_kinds(kinds: set, sent: str, claim_years: set, names: Optional[List[str]] = None) -> set:
