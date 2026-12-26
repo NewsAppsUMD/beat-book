@@ -110,6 +110,7 @@ _ABBREVIATIONS = [
     (r"\bSr\.", "Sr<<DOT>>"),
     (r"\bJr\.", "Jr<<DOT>>"),
     (r"\bvs\.", "vs<<DOT>>"),
+    (r"\bv\.", "v<<DOT>>"),       # case names: "Loper Bright v. Raimondo"
     (r"\betc\.", "etc<<DOT>>"),
     (r"\bInc\.", "Inc<<DOT>>"),
     (r"\bLtd\.", "Ltd<<DOT>>"),
@@ -130,7 +131,6 @@ _ABBREVIATIONS = [
     (r"\bD\.C\.", "D<<DOT>>C<<DOT>>"),
     (r"\ba\.m\.", "a<<DOT>>m<<DOT>>"),
     (r"\bp\.m\.", "p<<DOT>>m<<DOT>>"),
-    (r"\bNo\.", "No<<DOT>>"),
     (r"\bVol\.", "Vol<<DOT>>"),
     (r"\bGen\.", "Gen<<DOT>>"),
     (r"\bSgt\.", "Sgt<<DOT>>"),
@@ -150,8 +150,31 @@ _ABBREVIATIONS = [
 ]
 
 
+# "No. 7" is an abbreviation; "The answer was no. The council…" is not. Matched
+# with its case, and only before a number.
+_NUMBER_ABBREV_RE = re.compile(r"\bNo\.(?=\s*\d)")
+# Initials run together: "J.B. Pritzker", "F.B.I.".
+_INITIALS_RUN_RE = re.compile(r"\b(?:[A-Z]\.){2,}")
+# One initial before a capitalized word: "Nathan J. Anderson", "J. Edgar Hoover".
+# A sentence can also end in a single letter ("Plan B. The council objected"),
+# so the word after it must not be one that usually opens a sentence.
+_INITIAL_RE = re.compile(r"(?<![\w.])([A-Z])\.(?=\s+([A-Z][\w'’-]*))")
+_SENTENCE_OPENERS = frozenset("""
+    The A An He She It They We You I This That These Those There Here But And Or So Yet
+    In On At By For From With Without When While After Before If As Since Under Over During
+    Until Although Because Meanwhile However Still Also Then Now His Her Its Their Our My
+    No Not Both Neither Either Each Some Many Most All Several Few What Who Why How Where
+    Which Whether Once Instead Later Earlier Today Yesterday Tomorrow Last Next
+""".split())
+
+
+def _protect_initial(match: "re.Match") -> str:
+    return match.group(0) if match.group(2) in _SENTENCE_OPENERS else f"{match.group(1)}<<DOT>>"
+
+
 def split_into_sentences(text: str) -> List[str]:
-    """Split text into sentences, preserving common abbreviations."""
+    """Split text into sentences, preserving common abbreviations and the
+    initials in a name."""
     if not text or not text.strip():
         return []
 
@@ -160,6 +183,10 @@ def split_into_sentences(text: str) -> List[str]:
     protected = text
     for pattern, replacement in _ABBREVIATIONS:
         protected = re.sub(pattern, replacement, protected, flags=re.IGNORECASE)
+
+    protected = _NUMBER_ABBREV_RE.sub("No<<DOT>>", protected)
+    protected = _INITIALS_RUN_RE.sub(lambda m: m.group(0).replace(".", "<<DOT>>"), protected)
+    protected = _INITIAL_RE.sub(_protect_initial, protected)
 
     # Protect decimals (3.5, $10.99)
     protected = re.sub(r"(\d)\.(\d)", r"\1<<DOT>>\2", protected)

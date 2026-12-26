@@ -1,5 +1,14 @@
 # Beat Book Builder — Changelog
 
+## Session: December 26, 2026 — Names with initials kept in one claim
+
+- The sentence splitter cut a claim at an initial: "Nathan J." and "Anderson of the GAO…" were cited separately, and a piece of ten characters or fewer, such as "George W.", was dropped from the book's claims.
+- Initials are now kept with the name: one initial before a capitalized word ("Franklin D. Roosevelt", "J. Edgar Hoover") and initials run together ("J.B. Pritzker").
+- A sentence can still end in a single letter. "Plan B. The council objected" splits, because the next word is one that usually opens a sentence.
+- Case names stay whole ("Loper Bright v. Raimondo").
+- "No." is an abbreviation only before a number. "The answer was no. The council…" used to be read as one sentence.
+- 13 of 22 books on disk split differently under the new rules. A book picks them up when it is rebuilt or updated.
+
 ## Session: December 25, 2026 — The modules grouped into a package
 
 - The 31 Python modules that sat in the repository root are now the `beatbook` package, in seven folders: `providers`, `corpus`, `writing`, `research`, `citations`, `library` and `jobs`. The web server is `beatbook/app.py`.

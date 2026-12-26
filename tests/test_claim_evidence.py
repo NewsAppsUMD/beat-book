@@ -265,3 +265,27 @@ def test_plural_titles_do_not_split_sentences():
         "A coalition including Reps. Chuy García and Delia Ramirez wants it.",
         "State Sens. Ryan Mishler and Rick Niemeyer backed it.",
         "Atty. Gen. Kwame Raoul sued."]
+
+
+def test_an_initial_in_a_name_does_not_end_the_sentence():
+    # "Nathan J." and "Anderson of the GAO…" were cited as two claims, and a
+    # short piece like "George W." was dropped from the book's claims entirely.
+    assert cm.split_into_sentences(
+        "The report was written by Nathan J. Anderson of the GAO. George W. Bush and Franklin D. Roosevelt "
+        "both visited. Gov. J.B. Pritzker signed the bill. J. Edgar Hoover ran the bureau.") == [
+        "The report was written by Nathan J. Anderson of the GAO.",
+        "George W. Bush and Franklin D. Roosevelt both visited.",
+        "Gov. J.B. Pritzker signed the bill.",
+        "J. Edgar Hoover ran the bureau."]
+    assert cm.split_into_sentences(
+        "The setting changed with the 2024 decision in *Loper Bright v. Raimondo*, which ended deference.") == [
+        "The setting changed with the 2024 decision in *Loper Bright v. Raimondo*, which ended deference."]
+
+
+def test_a_sentence_can_still_end_in_a_single_letter_or_in_no():
+    assert cm.split_into_sentences("The agency chose Plan B. The council objected to the plan.") == [
+        "The agency chose Plan B.", "The council objected to the plan."]
+    assert cm.split_into_sentences("The answer from the board was no. The council voted anyway.") == [
+        "The answer from the board was no.", "The council voted anyway."]
+    assert cm.split_into_sentences("Bill No. 7 passed the committee. It goes to the floor next.") == [
+        "Bill No. 7 passed the committee.", "It goes to the floor next."]
