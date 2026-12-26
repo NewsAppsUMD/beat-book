@@ -1,5 +1,14 @@
 # Beat Book Builder — Changelog
 
+## Session: December 26, 2026 — Long documents kept whole at ingest (issue 20)
+
+- Issue 20 reported that nine GAO reports were "too many". There is no limit on the number of files. The problem was length: a file over 100,000 characters was read in overlapping windows, built for files of many short stories, so one long report was cut off at the window's end or broken into fragments.
+- In the saved nuclear waste book, three of nine reports ended mid-sentence at about 99,400 characters. An earlier build held 5,000-character stubs and "stories" titled "Appendix V: Image Sources".
+- A long file is now sorted first: the model sees its opening, a middle passage and its end, and says whether it is one document or a collection. One document keeps its whole text, with the title, date, author and type read from its opening. That is two model calls for a long report, where the windows took one call each.
+- A collection, or a failed sorting call, is read in windows as before.
+- One unreadable file no longer ends the upload for the others. A damaged PDF raised an error the ingest step didn't catch.
+- Books already built keep their cut-off stories. Re-adding the files is the only way to get the full text.
+
 ## Session: December 26, 2026 — The rest of the tidy-up
 
 - **Unused callback removed.** `run_agent` called `on_exploration_done` before the final write; its only caller passed a function that did nothing.
