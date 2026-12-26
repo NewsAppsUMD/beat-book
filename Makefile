@@ -15,7 +15,7 @@ help:
 	@echo "  run       Start the server (production-style, single worker)"
 	@echo "  dev       Start the server with auto-reload (development)"
 	@echo "  test      Run the test suite (no API calls)"
-	@echo "  lint      Run pyflakes on the code and the tests"
+	@echo "  lint      Run pyflakes on the code, the tests and the evals"
 	@echo "  clean     Remove venv, __pycache__, and .cache"
 
 # ── Setup ─────────────────────────────────────────────────────────────────────
@@ -59,7 +59,7 @@ test: $(VENV)/.dev-tools
 	$(VENV_PY) -m pytest tests -q
 
 lint: $(VENV)/.dev-tools
-	$(VENV_PY) -m pyflakes *.py tests/*.py evals/*.py
+	$(VENV_PY) -m pyflakes *.py beatbook/*.py beatbook/*/*.py tests/*.py evals/*.py
 
 # ── Cleanup ───────────────────────────────────────────────────────────────────
 

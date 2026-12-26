@@ -3,7 +3,7 @@ writes its reasoning into the answer first."""
 
 import asyncio
 
-from agent import _without_preamble, strip_preamble
+from beatbook.writing.agent import _without_preamble, strip_preamble
 
 BOOK = "# Chicago Housing Beat Book\n\n## Beat Overview\n\nThe CHA board voted in March.\n"
 
@@ -52,9 +52,9 @@ def test_hand_off_passes_the_clean_book_and_reports_the_cut():
 
 
 def test_agent_loop_hands_off_the_draft_without_reasoning():
-    from agent import run_agent
-    from chat_provider import ChatResponse
-    from pipeline import PipelineResult
+    from beatbook.writing.agent import run_agent
+    from beatbook.providers.chat_provider import ChatResponse
+    from beatbook.corpus.pipeline import PipelineResult
 
     pr = PipelineResult(stories=[{"title": "CHA vote", "content": "The CHA board voted. " * 20}],
                         topics={"CHA": [0]}, story_topics=[["CHA"]],

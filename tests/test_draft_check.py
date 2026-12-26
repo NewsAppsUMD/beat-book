@@ -1,6 +1,6 @@
 """The damaged-draft check and the startup model log."""
 
-import draft_check as dc
+from beatbook.writing import draft_check as dc
 
 GOOD = ("# CHA Beat Book\n\n*A guide*\n\n## Beat Overview\n\n" + "The CHA board voted 6-4 in March. " * 60
         + "\n\n## Key Sources & Players\n\n- **Keith Pettigrew**, CEO.\n\n## Calendar & Recurring Events\n\n- Monthly board meetings.\n")
@@ -31,7 +31,7 @@ def test_glm_style_draft_is_flagged_for_each_sign():
 
 
 def test_env_overrides_are_recorded_and_logged(tmp_path, monkeypatch, capsys):
-    import env_settings
+    from beatbook.providers import env_settings
     env = tmp_path / ".env"
     env.write_text("OLLAMA_CHAT_MODEL=deepseek-v4.1-flash:cloud\nTEST_ONLY_API_KEY=abc\nSAME_VALUE=x\n")
     monkeypatch.setenv("OLLAMA_CHAT_MODEL", "glm-5.3:cloud")
@@ -42,7 +42,7 @@ def test_env_overrides_are_recorded_and_logged(tmp_path, monkeypatch, capsys):
     assert overrides == ["OLLAMA_CHAT_MODEL", "TEST_ONLY_API_KEY"]
     import os
     assert os.environ["OLLAMA_CHAT_MODEL"] == "glm-5.3:cloud"            # the shell still wins
-    import app
+    from beatbook import app
     monkeypatch.setattr(app, "ENV_OVERRIDES", overrides)
     app.log_model_settings()
     out = capsys.readouterr().out
@@ -52,8 +52,8 @@ def test_env_overrides_are_recorded_and_logged(tmp_path, monkeypatch, capsys):
 
 def test_existing_books_are_checked_once_at_startup(tmp_path, monkeypatch):
     import json
-    import app
-    import store
+    from beatbook import app
+    from beatbook.library import store
     monkeypatch.setattr(store, "OUTPUT_DIR", tmp_path)
     monkeypatch.setattr(store, "LIBRARY_PATH", tmp_path / "library.json")
     monkeypatch.setattr(app, "OUTPUT_DIR", tmp_path)
@@ -82,8 +82,8 @@ def test_long_in_one_pass_is_a_note_not_damage():
 
 def test_a_length_only_warning_is_cleared_at_startup(tmp_path, monkeypatch):
     import json
-    import app
-    import store
+    from beatbook import app
+    from beatbook.library import store
     monkeypatch.setattr(store, "OUTPUT_DIR", tmp_path)
     monkeypatch.setattr(store, "LIBRARY_PATH", tmp_path / "library.json")
     monkeypatch.setattr(app, "OUTPUT_DIR", tmp_path)

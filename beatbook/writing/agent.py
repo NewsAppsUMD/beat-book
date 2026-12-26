@@ -12,8 +12,8 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Awaitable, Callable, Dict, List
 
-from pipeline import PipelineResult
-from chat_provider import (
+from beatbook.corpus.pipeline import PipelineResult
+from beatbook.providers.chat_provider import (
     ChatProvider,
     ChatResponse,
     ChatRateLimitError,
@@ -24,8 +24,8 @@ from chat_provider import (
     retry_pause,
     thinking_enabled,
 )
-from model_caps import MAX_OUTPUT_TOKENS
-import custom_instructions
+from beatbook.providers.model_caps import MAX_OUTPUT_TOKENS
+from beatbook.writing import custom_instructions
 
 # ─────────────────────────────────────────────────────────────────────────────
 # MODEL

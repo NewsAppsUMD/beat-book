@@ -142,7 +142,7 @@ def get_embed_client(model_override: str | None = None) -> EmbedClient:
     """The configured embedding client, behind the disk cache in
     embed_cache.py unless EMBED_CACHE=off."""
     client = _make_embed_client(model_override)
-    from embed_cache import CachingEmbedClient, cache_enabled
+    from beatbook.providers.embed_cache import CachingEmbedClient, cache_enabled
     return CachingEmbedClient(client) if cache_enabled() else client
 
 

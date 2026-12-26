@@ -16,7 +16,7 @@ import os
 from typing import Any, Dict, List
 from urllib.parse import urlparse
 
-from embed_client import get_embed_provider, get_ollama_host
+from beatbook.providers.embed_client import get_embed_provider, get_ollama_host
 
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0", "host.docker.internal"}
 
@@ -52,11 +52,11 @@ def egress_plan(web_research: bool = True) -> List[Dict[str, Any]]:
     anthropic = _destination("api.anthropic.com", "Anthropic")
     firecrawl = bool(os.environ.get("FIRECRAWL_API_KEY", "").strip())
 
-    from research_agent import research_provider
+    from beatbook.research.research_agent import research_provider
     research = research_provider()
     if research["provider"] == "ollama":
         research_to = _destination(_host_of(research.get("host") or "https://ollama.com"), "Ollama")
-        from web_search import ollama_search_host
+        from beatbook.providers.web_search import ollama_search_host
         research_search_note = (f"Searches run through Ollama's search service ({_host_of(ollama_search_host())})"
                                 if research["search"] else "Web search is off (no OLLAMA_API_KEY)")
     else:

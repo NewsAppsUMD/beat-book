@@ -45,7 +45,7 @@ from typing import Callable, List, Dict, Any, Optional, Tuple
 
 import numpy as np
 
-from embed_client import EmbedClient
+from beatbook.providers.embed_client import EmbedClient
 
 # Progress callback signature: (stage_label, fraction_0_to_1, detail)
 ProgressCallback = Callable[[str, float, str], None]

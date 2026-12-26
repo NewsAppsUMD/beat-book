@@ -28,11 +28,11 @@ import traceback
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, List, Optional
 
-import store
-from embed_client import get_embed_client
-from chat_provider import get_chat_provider
-from build_job import run_generation
-from update_job import run_update
+from beatbook.library import store
+from beatbook.providers.embed_client import get_embed_client
+from beatbook.providers.chat_provider import get_chat_provider
+from beatbook.jobs.build_job import run_generation
+from beatbook.jobs.update_job import run_update
 
 
 # Heartbeats are keepalives — broadcast them but never buffer (meaningless and

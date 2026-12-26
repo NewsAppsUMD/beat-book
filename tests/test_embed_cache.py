@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from embed_cache import CachingEmbedClient
+from beatbook.providers.embed_cache import CachingEmbedClient
 
 
 class Counting:
@@ -44,7 +44,7 @@ def test_only_misses_reach_the_model_and_models_do_not_mix(tmp_path):
 
 
 def test_get_embed_client_can_turn_the_cache_off(monkeypatch):
-    import embed_client
+    from beatbook.providers import embed_client
     monkeypatch.setattr(embed_client, "_make_embed_client", lambda m=None: Counting())
     monkeypatch.setenv("EMBED_CACHE", "off")
     assert isinstance(embed_client.get_embed_client(), Counting)

@@ -12,19 +12,19 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 from urllib.parse import quote
 
-import book_loader
-import stages
-import store
-import update
-from agent import revise_target_words
-from citation_matcher import claims_in_markdown
-from chat_provider import ChatProvider, get_chat_provider
-from egress import egress_summary
-from draft_check import check_draft
-from env_settings import ENV_OVERRIDES
-from build_record import (MANIFEST_VERSION, close, corpus_record, draft_diff, providers_record, record_stage,
+from beatbook.library import book_loader
+from beatbook.jobs import stages
+from beatbook.library import store
+from beatbook.jobs import update
+from beatbook.writing.agent import revise_target_words
+from beatbook.citations.citation_matcher import claims_in_markdown
+from beatbook.providers.chat_provider import ChatProvider, get_chat_provider
+from beatbook.jobs.egress import egress_summary
+from beatbook.writing.draft_check import check_draft
+from beatbook.providers.env_settings import ENV_OVERRIDES
+from beatbook.jobs.build_record import (MANIFEST_VERSION, close, corpus_record, draft_diff, providers_record, record_stage,
                           write_json)
-from stages import run_citation_step, run_research_step, with_instructions
+from beatbook.jobs.stages import run_citation_step, run_research_step, with_instructions
 
 
 # ── Updating an existing book ────────────────────────────────────────────────

@@ -22,13 +22,13 @@ ProgressCallback = Callable[[str, float, str], None]
 import umap
 import hdbscan
 
-from chat_provider import (
+from beatbook.providers.chat_provider import (
     ChatProvider,
     ChatRateLimitError,
     RATE_LIMIT_MAX_RETRIES,
     retry_pause,
 )
-from embed_client import EmbedClient
+from beatbook.providers.embed_client import EmbedClient
 
 # ─────────────────────────────────────────────────────────────────────────────
 # CONFIG

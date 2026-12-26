@@ -3,11 +3,11 @@ gets, and the check that runs after writing. No API calls."""
 
 import asyncio
 
-from chat_provider import ChatResponse
-from citation_matcher import embed_source_stories
-from pipeline import PipelineResult
+from beatbook.providers.chat_provider import ChatResponse
+from beatbook.citations.citation_matcher import embed_source_stories
+from beatbook.corpus.pipeline import PipelineResult
 
-import idea_check as ic
+from beatbook.citations import idea_check as ic
 from helpers import HashEmbed
 
 STORIES = [
@@ -64,7 +64,7 @@ def _result(topics):
 
 
 def test_the_writer_gets_every_headline_in_scope_newest_first():
-    from agent import coverage_list
+    from beatbook.writing.agent import coverage_list
     text = coverage_list(_result({"Parks": [0, 2]}), read_indices={0})
     lines = [l for l in text.split("\n") if l.startswith("- [")]
     assert lines == ["- [2] 2026-08-19 | Ranger hiring stalls (not read in full)",
@@ -77,7 +77,7 @@ def test_the_writer_gets_every_headline_in_scope_newest_first():
 
 
 def test_a_long_list_is_capped_and_says_so(monkeypatch):
-    import agent
+    from beatbook.writing import agent
     monkeypatch.setattr(agent, "COVERAGE_LIST_MAX", 2)
     text = agent.coverage_list(_result({"All": [0, 1, 2]}), set())
     assert text.count("\n- [") == 2 and "(1 older stories are not listed.)" in text
@@ -85,7 +85,7 @@ def test_a_long_list_is_capped_and_says_so(monkeypatch):
 
 
 def test_the_headline_list_goes_out_with_the_request_to_write():
-    from agent import run_agent
+    from beatbook.writing.agent import run_agent
     sent = {}
 
     class Scripted:
@@ -205,6 +205,6 @@ def test_many_ideas_go_to_the_model_in_batches():
 
 
 def test_the_data_flow_table_lists_the_check():
-    import egress
+    from beatbook.jobs import egress
     import inspect
     assert '"stage": "Check story ideas"' in inspect.getsource(egress)

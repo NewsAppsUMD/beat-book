@@ -44,7 +44,7 @@ import uuid
 from pathlib import Path
 from typing import Iterable, Optional
 
-import source_groups
+from beatbook.library import source_groups
 
 OUTPUT_DIR = Path("output")
 OUTPUT_DIR.mkdir(exist_ok=True)

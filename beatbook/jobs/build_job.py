@@ -9,17 +9,17 @@ import traceback
 from typing import Any, Awaitable, Callable, List, Optional
 from urllib.parse import quote
 
-import stages
-import store
-from agent import _final_max_tokens
-from chat_provider import ChatProvider, get_chat_provider
-from egress import egress_summary
-from draft_check import check_draft
-from trim import needs_trim, trim_draft
-from env_settings import ENV_OVERRIDES
-from build_record import (MANIFEST_VERSION, close, corpus_record, draft_diff, providers_record, record_stage,
+from beatbook.jobs import stages
+from beatbook.library import store
+from beatbook.writing.agent import _final_max_tokens
+from beatbook.providers.chat_provider import ChatProvider, get_chat_provider
+from beatbook.jobs.egress import egress_summary
+from beatbook.writing.draft_check import check_draft
+from beatbook.writing.trim import needs_trim, trim_draft
+from beatbook.providers.env_settings import ENV_OVERRIDES
+from beatbook.jobs.build_record import (MANIFEST_VERSION, close, corpus_record, draft_diff, providers_record, record_stage,
                           title_from_markdown, write_json)
-from stages import run_citation_step, run_research_step, with_instructions
+from beatbook.jobs.stages import run_citation_step, run_research_step, with_instructions
 
 
 async def run_generation(

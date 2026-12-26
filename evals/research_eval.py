@@ -50,12 +50,12 @@ for line in (ROOT / ".env").read_text().splitlines() if (ROOT / ".env").exists()
         k, v = line.split("=", 1)
         os.environ.setdefault(k.strip(), v.strip())
 
-import build_job     # noqa: E402
-import stages        # noqa: E402
-import store           # noqa: E402
-import page_fetcher    # noqa: E402
-import research_facts  # noqa: E402
-from ingest import ingest_file  # noqa: E402
+from beatbook.jobs import build_job     # noqa: E402
+from beatbook.jobs import stages        # noqa: E402
+from beatbook.library import store           # noqa: E402
+from beatbook.research import page_fetcher    # noqa: E402
+from beatbook.research import research_facts  # noqa: E402
+from beatbook.corpus.ingest import ingest_file  # noqa: E402
 
 CORPORA = {
     "housing": "chicago-public-media/housing.json",
@@ -142,7 +142,7 @@ def measure(book_dir: Path, stem: str, seconds: float) -> Dict[str, Any]:
 
 def build_pipeline(name: str, stories: List[dict], embed, chat, dry: bool):
     if dry:
-        from pipeline import PipelineResult
+        from beatbook.corpus.pipeline import PipelineResult
         half = len(stories) // 2
         topics = {f"{name.title()} A": list(range(half)), f"{name.title()} B": list(range(half, len(stories)))}
         if hasattr(chat, "topics"):
@@ -150,7 +150,7 @@ def build_pipeline(name: str, stories: List[dict], embed, chat, dry: bool):
         return PipelineResult(stories=stories, topics=dict(topics),
                               story_topics=[[t for t, v in topics.items() if i in v] for i in range(len(stories))],
                               broad_topics=dict(topics), specific_topics={})
-    from pipeline import run_pipeline
+    from beatbook.corpus.pipeline import run_pipeline
     return run_pipeline(stories, embed, chat, None)
 
 
@@ -173,7 +173,7 @@ def saved_draft(results_dir: Path, name: str) -> str:
 
 async def one_run(name: str, pr, run_i: int, args, embed, chat, key: str,
                   draft: str | None = None) -> Dict[str, Any]:
-    from agent import _derive_filename
+    from beatbook.writing.agent import _derive_filename
     stem_base = f"eval_{name}_{run_i}_" + _derive_filename(pr)[:-3]
     rec = store.create_book(title=f"eval {name} #{run_i}", desired_stem=stem_base,
                             num_stories=len(pr.stories), num_topics=len(pr.topics),
@@ -265,8 +265,8 @@ def report(results: Dict[str, List[Dict[str, Any]]], args, out_dir: Path) -> str
 # ── Dry run: scripted writing model and research client ─────────────────────
 
 def install_dry_run() -> Any:
-    from chat_provider import ChatResponse
-    import research_agent as ra
+    from beatbook.providers.chat_provider import ChatResponse
+    from beatbook.research import research_agent as ra
     os.environ["RESEARCH_PROVIDER"] = "anthropic"    # the scripted client stands in for Anthropic
 
     class ScriptedWriter:
@@ -360,8 +360,8 @@ def main() -> None:
     if args.dry_run:
         page_fetcher.CACHE_DIR = out_dir / "page_cache"
 
-    from embed_client import get_embed_client
-    from chat_provider import get_chat_provider
+    from beatbook.providers.embed_client import get_embed_client
+    from beatbook.providers.chat_provider import get_chat_provider
     key = os.environ.get("ANTHROPIC_API_KEY", "") or ("dry-run" if args.dry_run else "")
     if not key:
         sys.exit("ANTHROPIC_API_KEY is not set.")

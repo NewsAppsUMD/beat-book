@@ -5,9 +5,9 @@ import asyncio
 
 import pytest
 
-import model_caps
-from chat_provider import AnthropicChatProvider, ChatRefusedError, ChatResponse
-from pipeline import PipelineResult
+from beatbook.providers import model_caps
+from beatbook.providers.chat_provider import AnthropicChatProvider, ChatRefusedError, ChatResponse
+from beatbook.corpus.pipeline import PipelineResult
 from helpers import CHA_DRAFT as DRAFT, FakeBlock as B, FakeStream, fake_http
 
 TOOL = {"name": "remove_units", "description": "Name the units to remove.",
@@ -166,7 +166,7 @@ def test_the_answering_model_is_reported():
 def _write_run(answers):
     """Run the writing agent with a provider whose final-write answers are
     scripted. Returns the books saved, the messages shown, and the write requests."""
-    from agent import run_agent
+    from beatbook.writing.agent import run_agent
 
     pr = PipelineResult(stories=[{"title": "Lake cut", "content": "Lake funding was cut. " * 20}],
                         topics={"Parks": [0]}, story_topics=[["Parks"]],
@@ -226,7 +226,7 @@ def test_a_declined_write_stops_without_a_book():
 
 
 def test_narrative_style_asks_for_paragraphs_outside_the_calendar():
-    from agent import STYLE_PRESETS
+    from beatbook.writing.agent import STYLE_PRESETS
     style = STYLE_PRESETS["narrative"]
     assert "no bullets and no numbered lists" in style and "Calendar & Recurring Events" in style
     assert "roster of named sources" not in style              # the old wording allowed those lists
@@ -236,7 +236,7 @@ def test_narrative_style_asks_for_paragraphs_outside_the_calendar():
 # ── Research ─────────────────────────────────────────────────────────────────
 
 def _research(tmp_path, monkeypatch, script):
-    import research_agent as ra
+    from beatbook.research import research_agent as ra
     fake_http(monkeypatch, {})
     (tmp_path / "book.md").write_text(DRAFT)
     sent = []
@@ -257,7 +257,7 @@ def _research(tmp_path, monkeypatch, script):
 
 
 def _never_finalizes():
-    import research_agent as ra
+    from beatbook.research import research_agent as ra
     return [
         B(stop_reason="end_turn", usage=None, content=[B(type="text", text="Nothing to add.")]),
         B(stop_reason="tool_use", usage=None, content=[
@@ -266,7 +266,7 @@ def _never_finalizes():
 
 
 def test_research_on_sonnet_56_sends_effort_and_asks_for_the_summary_in_words(tmp_path, monkeypatch):
-    import research_agent as ra
+    from beatbook.research import research_agent as ra
     out, trace, sent = _research(tmp_path, monkeypatch, _never_finalizes())
     assert trace["model"] == "claude-sonnet-5-6" and trace["summary"] == "No gaps found."
     for endpoint, kw in sent:
@@ -282,7 +282,7 @@ def test_research_on_sonnet_56_sends_effort_and_asks_for_the_summary_in_words(tm
 
 
 def test_research_on_sonnet_46_is_unchanged(tmp_path, monkeypatch):
-    import research_agent as ra
+    from beatbook.research import research_agent as ra
     monkeypatch.setenv("ANTHROPIC_RESEARCH_MODEL", "claude-sonnet-4-6")
     out, trace, sent = _research(tmp_path, monkeypatch, _never_finalizes())
     assert trace["model"] == "claude-sonnet-4-6"
@@ -295,13 +295,13 @@ def test_research_on_sonnet_46_is_unchanged(tmp_path, monkeypatch):
 
 
 def _fetch_every_turn():
-    import research_agent as ra
+    from beatbook.research import research_agent as ra
     return [B(stop_reason="tool_use", usage=None, content=[
         B(type="tool_use", id="t", name=ra.FETCH_TOOL_NAME, input={"url": "https://example.org/none"})])]
 
 
 def test_notes_are_system_messages_on_56_and_tool_result_text_on_46(tmp_path, monkeypatch):
-    import research_agent as ra
+    from beatbook.research import research_agent as ra
     monkeypatch.setattr(ra, "MAX_TURNS", 3)
     out, trace, sent = _research(tmp_path, monkeypatch, _fetch_every_turn())
     noted = sent[1][1]["messages"]                                   # the turn the wrap-up note goes out on

@@ -1,9 +1,9 @@
 """The selection-based trim for drafts far over their word target, and the
 section budgets in the length instruction."""
 
-from chat_provider import ChatResponse
-import agent
-import trim
+from beatbook.providers.chat_provider import ChatResponse
+from beatbook.writing import agent
+from beatbook.writing import trim
 
 SECTIONS = ["Beat Overview", "Key Topics & Themes", "Key Sources & Players", "Story Ideas & Angles",
             "Background & Context", "Reporting Tips", "Calendar & Recurring Events"]

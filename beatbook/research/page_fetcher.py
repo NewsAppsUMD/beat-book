@@ -34,7 +34,7 @@ from urllib.parse import urljoin, urldefrag, urlparse
 
 import httpx
 
-from ingest import (
+from beatbook.corpus.ingest import (
     MAX_FILE_BYTES,
     URL_FETCH_TIMEOUT,
     URL_USER_AGENT,
@@ -161,7 +161,7 @@ def number_sentences(text: str):
     """(the text with "[n] " before each sentence, [sentence texts]). Sentence
     n is the n-th item (1-based); whitespace between sentences is kept, so
     paragraphs stay where they were."""
-    from claim_evidence import _sentences
+    from beatbook.citations.claim_evidence import _sentences
     out, sentences, prev = [], [], 0
     for span in _sentences(text or ""):
         raw = span.group(0)

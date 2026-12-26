@@ -2,8 +2,8 @@
 
 import asyncio
 
-import build_job
-import stages
+from beatbook.jobs import build_job
+from beatbook.jobs import stages
 from helpers import PARKS_DRAFT as DRAFT, HashEmbed, LocalWriter, four_story_result, isolate
 
 
@@ -51,6 +51,6 @@ def test_research_still_needs_the_key(tmp_path, monkeypatch):
 
 
 def test_egress_plan_leaves_out_research_when_off():
-    from egress import egress_plan
+    from beatbook.jobs.egress import egress_plan
     assert "Add web research" in [r["stage"] for r in egress_plan()]
     assert "Add web research" not in [r["stage"] for r in egress_plan(web_research=False)]

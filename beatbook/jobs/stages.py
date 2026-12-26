@@ -16,20 +16,20 @@ import traceback
 from pathlib import Path
 from typing import Awaitable, Callable, Dict, List, Optional
 
-import store
-import agent
-import research_agent as _research_mod
-from research_agent import run_research_agent
-from citation_matcher import _claim_key
-from citation_matcher import _segment_markdown
-from citation_matcher import embed_source_stories
-from citation_matcher import markdown_to_beatbook_entries
-from citation_matcher import build_sources_file
-from chat_provider import ChatProvider
-from idea_check import check_story_ideas
-from claim_evidence import (add_anchor_evidence, add_near_evidence, check_contradictions, check_outcomes,
+from beatbook.library import store
+from beatbook.writing import agent
+from beatbook.research import research_agent as _research_mod
+from beatbook.research.research_agent import run_research_agent
+from beatbook.citations.citation_matcher import _claim_key
+from beatbook.citations.citation_matcher import _segment_markdown
+from beatbook.citations.citation_matcher import embed_source_stories
+from beatbook.citations.citation_matcher import markdown_to_beatbook_entries
+from beatbook.citations.citation_matcher import build_sources_file
+from beatbook.providers.chat_provider import ChatProvider
+from beatbook.citations.idea_check import check_story_ideas
+from beatbook.citations.claim_evidence import (add_anchor_evidence, add_near_evidence, check_contradictions, check_outcomes,
                             classify_claims, explain_unsourced, recount)
-from build_record import draft_diff
+from beatbook.jobs.build_record import draft_diff
 
 
 # The writing agent. The build and the update both call it as ``stages.run_agent``,

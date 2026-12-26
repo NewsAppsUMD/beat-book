@@ -19,13 +19,13 @@ that went with it. Research and citation matching run on the result.
 
 from __future__ import annotations
 
-import custom_instructions
+from beatbook.writing import custom_instructions
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from agent import section_budgets
-from claim_evidence import _NOT_NAMES
-from research_facts import _STOPWORDS, _split_dates, figures_in
+from beatbook.writing.agent import section_budgets
+from beatbook.citations.claim_evidence import _NOT_NAMES
+from beatbook.research.research_facts import _STOPWORDS, _split_dates, figures_in
 
 # Trim when the draft is more than this many times the word target.
 TRIM_TRIGGER = 1.4
@@ -184,7 +184,7 @@ def needs_trim(markdown: str, target_words: int) -> bool:
 
 
 def _parse_selection(resp: Any) -> Optional[List[int]]:
-    from chat_provider import _json_in_text
+    from beatbook.providers.chat_provider import _json_in_text
     data = None
     for block in getattr(resp, "content", []) or []:
         if isinstance(block, dict) and block.get("type") == "tool_use":

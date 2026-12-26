@@ -10,9 +10,9 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-import model_caps
-from embed_client import get_embed_provider
-import research_agent as _research_mod
+from beatbook.providers import model_caps
+from beatbook.providers.embed_client import get_embed_provider
+from beatbook.research import research_agent as _research_mod
 
 
 MANIFEST_VERSION = 1

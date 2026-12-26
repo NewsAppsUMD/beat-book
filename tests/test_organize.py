@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-import source_groups as sg
+from beatbook.library import source_groups as sg
 from helpers import four_story_result, isolate
 
 
@@ -123,7 +123,7 @@ def test_a_new_build_is_filed_with_earlier_builds_of_the_same_stories(tmp_path, 
 # ── Endpoints ────────────────────────────────────────────────────────────────
 
 def _client(tmp_path, monkeypatch):
-    import app as app_module
+    from beatbook import app as app_module
     from fastapi.testclient import TestClient
     store = isolate(tmp_path, monkeypatch)
     monkeypatch.setattr(app_module, "OUTPUT_DIR", tmp_path)
