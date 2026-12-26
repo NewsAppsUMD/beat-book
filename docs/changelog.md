@@ -1,5 +1,13 @@
 # Beat Book Builder — Changelog
 
+## Session: December 25, 2026 — run_agent broken up
+
+- `run_agent` in `agent.py` was one 606-line function. It is now a short loop that chooses, each turn, between an exploration turn and the final write.
+- The parts are separate functions: `_call_model` (heartbeat and retries), `_write_book` (the write, its continuation and the revision check), `_explore_turn`, `_run_tools`, and a small `_Run` object for what they share.
+- `tests/test_agent_loop.py` scripts the model through 14 cases that had no test, among them a model that stops without a tool, the `generate_beat_book` tool, retries, and running out of turns.
+- 23 scripted runs were recorded before and after the change; every request, event and trace entry is the same.
+- No change to how the agent behaves.
+
 ## Session: December 25, 2026 — jobs.py split by stage
 
 - `jobs.py` was 1,166 lines doing five jobs. It now holds only the queue and its worker (164 lines).

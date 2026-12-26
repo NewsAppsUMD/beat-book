@@ -9,6 +9,7 @@ import asyncio
 import json
 import re
 import time
+from dataclasses import dataclass, field, replace
 from typing import Awaitable, Callable, Dict, List
 
 from pipeline import PipelineResult
@@ -862,6 +863,583 @@ def _prune_history(messages: list) -> list:
     return pruned
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# ONE RUN'S STATE
+# ─────────────────────────────────────────────────────────────────────────────
+
+@dataclass
+class _Run:
+    """What the parts of one agent run share: the corpus in scope, the model,
+    the callbacks, the conversation so far and what has been read."""
+    pipeline_result: PipelineResult
+    provider: ChatProvider
+    trace: dict
+    revising: bool
+    on_message: MessageCallback
+    on_beat_book: Callable[[str, str], Awaitable[None]]
+    on_tool_status: ToolStatusCallback = None
+    on_heartbeat: Callable[[], Awaitable[None]] = None
+    on_agent_progress: Callable[[float, str], Awaitable[None]] = None
+    messages: list = field(default_factory=list)
+    # Research-progress tracking. listed_topics is the set of topic labels the
+    # agent has called list_stories_in_topic on (a proxy for "topics the
+    # reporter selected"); read_indices is the set of story indices the
+    # agent has read via read_story. Both feed _progress_report, which is
+    # surfaced in every local tool result AND used to gate generate_beat_book.
+    listed_topics: set = field(default_factory=set)
+    read_indices: set = field(default_factory=set)       # read in full with read_story
+    scanned_indices: set = field(default_factory=set)    # seen only as excerpts via read_stories_in_topic
+    turn: int = 0
+    writing: bool = False            # this turn is the final write, not exploration
+    beat_book_done: bool = False
+    last_message_text: str = ""
+
+    def progress(self) -> tuple[str, bool]:
+        """The progress text for the model, and whether the reading is done."""
+        return _progress_report(self.pipeline_result, self.listed_topics, self.read_indices, self.revising)
+
+    def finish_trace(self) -> None:
+        stories = self.pipeline_result.stories
+        self.trace["stories_read"] = [
+            {"index": i, "title": stories[i].get("title", "")}
+            for i in sorted(self.read_indices)
+        ]
+        self.trace["stories_scanned_only"] = [
+            {"index": i, "title": stories[i].get("title", "")}
+            for i in sorted(self.scanned_indices - self.read_indices)
+        ]
+        self.trace["topics_listed"] = sorted(self.listed_topics)
+        self.trace["turns"] = self.turn + 1
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CALLING THE MODEL
+# ─────────────────────────────────────────────────────────────────────────────
+
+async def _create_with_heartbeat(run: _Run, **kwargs) -> ChatResponse:
+    """Run the provider call in a thread while sending heartbeats
+    every 15 seconds so the WebSocket doesn't time out during long turns."""
+    api_task = asyncio.create_task(
+        asyncio.to_thread(run.provider.create, **kwargs)
+    )
+    while not api_task.done():
+        try:
+            await asyncio.wait_for(asyncio.shield(api_task), timeout=15)
+        except asyncio.TimeoutError:
+            if run.on_heartbeat:
+                try:
+                    await run.on_heartbeat()
+                except Exception:
+                    pass
+        except Exception:
+            break
+    return await api_task
+
+
+async def _call_model(run: _Run, request_kwargs: dict) -> ChatResponse | None:
+    """Call the provider with rate-limit/connection/server-error retries.
+    Returns None (after notifying the user) once retries are exhausted
+    on a rate-limit or connection error; re-raises on a persistent
+    server error. Callers must treat a None return as "stop the agent
+    loop"."""
+    on_message, trace = run.on_message, run.trace
+    for rl_attempt in range(RATE_LIMIT_MAX_RETRIES + 1):
+        try:
+            print(f"[agent] turn {run.turn}: calling "
+                  f"{request_kwargs['model']} "
+                  f"(force_generate={run.writing}, "
+                  f"max_tokens={request_kwargs['max_tokens']}, "
+                  f"messages={len(request_kwargs['messages'])})", flush=True)
+            response = await _create_with_heartbeat(run, **request_kwargs)
+            trace["model_calls"].append({
+                "t": round(time.time(), 1),
+                "turn": run.turn,
+                "model": request_kwargs["model"],
+                "phase": "write" if run.writing else "explore",
+                "stop_reason": response.stop_reason,
+                "usage": dict(response.usage or {}),
+            })
+            print(f"[agent] turn {run.turn}: stop_reason={response.stop_reason} "
+                  f"blocks={[b.get('type') for b in response.content]} "
+                  f"usage={response.usage}",
+                  flush=True)
+            return response
+        except ChatRateLimitError as e:
+            if rl_attempt >= RATE_LIMIT_MAX_RETRIES:
+                await on_message(
+                    "⚠️ Rate limit persistently exceeded — please wait "
+                    "a few minutes and start a new session."
+                )
+                return None
+            pause = retry_pause(rl_attempt, e)
+            await on_message(
+                f"⏸ Hit rate limit. Waiting {pause:.0f}s before retrying "
+                f"(attempt {rl_attempt + 1}/{RATE_LIMIT_MAX_RETRIES})…"
+            )
+            await asyncio.sleep(pause)
+        except ChatConnectionError as e:
+            if rl_attempt >= RATE_LIMIT_MAX_RETRIES:
+                await on_message(
+                    f"⚠️ Connection kept failing ({e}). "
+                    "Please check your network and start a new session."
+                )
+                return None
+            pause = min(30.0, 5.0 * (2 ** rl_attempt))
+            await on_message(
+                f"⏸ Connection error ({e}). "
+                f"Retrying in {pause:.0f}s "
+                f"(attempt {rl_attempt + 1}/{RATE_LIMIT_MAX_RETRIES})…"
+            )
+            await asyncio.sleep(pause)
+        except ChatRefusedError as e:
+            # The same request would be declined again; don't retry it.
+            trace.setdefault("refusals", []).append(str(e))
+            await on_message(f"⚠️ The model declined to continue: {e}")
+            return None
+        except ChatServerError:
+            if rl_attempt >= RATE_LIMIT_MAX_RETRIES:
+                raise
+            pause = min(30.0, 5.0 * (2 ** rl_attempt))
+            await on_message(
+                f"⏸ Server error. Retrying in "
+                f"{pause:.0f}s (attempt {rl_attempt + 1}/"
+                f"{RATE_LIMIT_MAX_RETRIES})…"
+            )
+            await asyncio.sleep(pause)
+    return None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# SETTING UP
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _scope_to_topics(pipeline_result: PipelineResult, selected_topics: list[str] | None) -> PipelineResult:
+    """Restrict the corpus to the reporter-selected topics, if any were given.
+    view_topics reads broad_topics and read_story/search_stories used to
+    reach the whole corpus, so all three are scoped here — otherwise the
+    agent still sees, and writes about, topics the reporter deselected."""
+    if not selected_topics:
+        return pipeline_result
+    wanted = set(selected_topics)
+    filtered = {t: v for t, v in pipeline_result.topics.items() if t in wanted}
+    allowed = frozenset(i for v in filtered.values() for i in v)
+    return replace(
+        pipeline_result,
+        topics=filtered,
+        broad_topics={t: v for t, v in pipeline_result.broad_topics.items() if t in wanted},
+        allowed_indices=allowed,
+    )
+
+
+def _opening_message(n_stories: int, n_topics: int, existing_book: str | None) -> str:
+    """The first user message: what the model has been given and what to do."""
+    if existing_book is not None:
+        return (
+            f"This beat book already exists. I've since added {n_stories} new news "
+            f"stories, which the system has filed under {n_topics} "
+            f"topic{'s' if n_topics != 1 else ''}. Please read the new stories and "
+            "produce the revised book, keeping all existing text. Start by exploring "
+            "the topics, read all of the new stories, then generate the revised beat "
+            f"book.\n\n<existing_book>\n{existing_book}\n</existing_book>"
+        )
+    return (
+        f"I've uploaded {n_stories} news stories. The system has automatically "
+        f"discovered {n_topics} topics across them. Please build a comprehensive "
+        "beat book from these stories. Start by exploring the topics, read all "
+        "of them, then generate the beat book."
+    )
+
+
+def _research_context(pipeline_result: PipelineResult) -> str:
+    """Topic summaries + story excerpts, for ``on_exploration_done``."""
+    context_lines = ["# Beat Book Research Context\n"]
+    for topic, indices in pipeline_result.topics.items():
+        context_lines.append(f"## {topic}\n")
+        for i in list(indices)[:6]:
+            s = pipeline_result.get_story(i)
+            if s:
+                excerpt = " ".join(s.get("content", "").split()[:60])
+                context_lines.append(f"- **{s.get('title','')}** — {excerpt}\n")
+        context_lines.append("")
+    return "\n".join(context_lines)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# THE FINAL WRITE
+# ─────────────────────────────────────────────────────────────────────────────
+
+async def _announce_writing(run: _Run) -> None:
+    pipeline_result = run.pipeline_result
+    print(f"[agent] turn {run.turn}: forcing generate_beat_book "
+          f"(listed={len(run.listed_topics)}/{len(pipeline_result.topics)}, "
+          f"read={len(run.read_indices)}/{len(pipeline_result.stories)})",
+          flush=True)
+    if run.on_tool_status:
+        await run.on_tool_status(
+            "generate_beat_book",
+            "Writing the beat book",
+            "Drafting the full Markdown — this takes 1–3 minutes…",
+            0,
+        )
+    if run.on_agent_progress:
+        await run.on_agent_progress(100, "Writing the beat book")
+    await run.on_message(
+        "Coverage target met — writing the beat book now. "
+        "This step takes 1–3 minutes."
+    )
+
+
+async def _write_book(run: _Run, system: str, max_tokens: int,
+                      check_preserved: Callable[[str], list[str]] | None) -> str | None:
+    """Ask the write model for the whole book as Markdown. Returns its text,
+    which is empty if the model wrote nothing, or None if a model call gave up
+    and the run should stop. Records ``trace["final_write"]``.
+
+    Once coverage is met the model is asked for the book directly, with tools
+    off. Left to call generate_beat_book itself, Sonnet often narrates "I've
+    reviewed everything" and ends the turn instead of producing the book."""
+    on_message, trace, revising = run.on_message, run.trace, run.revising
+    write_lead = ("Now write the full revised beat book in Markdown, with every "
+                  "existing sentence kept exactly as written. " if revising
+                  else "Now write the full beat book in Markdown. ")
+    headlines = coverage_list(run.pipeline_result, run.read_indices, revising)
+    trace["coverage_list_stories"] = headlines.count("\n- [") if headlines else 0
+    write_messages = list(run.messages) + [
+        {
+            "role": "user",
+            "content": (
+                write_lead +
+                "The exploration phase is over and tools are "
+                "disabled — the earlier instruction to call "
+                "tools no longer applies. Reply with ONLY "
+                "the Markdown document — no preamble, no "
+                "acknowledgement. Start directly with the "
+                "title (`# ...`)."
+                + (f"\n\n{headlines}" if headlines else "")
+            ),
+        },
+    ]
+    first_write_messages = write_messages
+    # Provider call blocks; offload to a worker thread so the
+    # WebSocket handler stays responsive. throttle=False: this is the
+    # interactive path — it must never queue behind background ingest
+    # normalization or cluster labeling (see AnthropicChatProvider.create).
+    request_kwargs = dict(
+        model=run.provider.agent_model,
+        max_tokens=max_tokens,
+        system=system,
+        tools=TOOLS,
+        tool_choice={"type": "none"},
+        messages=write_messages,
+        think=thinking_enabled(),
+        throttle=False,
+    )
+    response = await _call_model(run, request_kwargs)
+    if response is None:
+        return None
+
+    # The final write can hit the token ceiling mid-document. Ask the
+    # model to continue rather than silently saving a truncated book.
+    text_parts = [response.text]
+    continuation_round = 0
+    while (response.stop_reason == "max_tokens"
+           and continuation_round < MAX_FINAL_CONTINUATIONS):
+        continuation_round += 1
+        if not response.text.strip():
+            # A model that thinks can spend the whole budget before it
+            # writes a word. There is nothing to continue: ask again
+            # with more room.
+            await on_message(
+                "The model used its whole output budget before writing. "
+                f"Asking again with more room (round {continuation_round}/{MAX_FINAL_CONTINUATIONS})…"
+            )
+            request_kwargs = dict(request_kwargs, max_tokens=min(
+                MAX_OUTPUT_TOKENS, request_kwargs["max_tokens"] * 2))
+            response = await _call_model(run, request_kwargs)
+            if response is None:
+                return None
+            text_parts.append(response.text)
+            continue
+        await on_message(
+            f"Output hit the token limit — continuing the beat book "
+            f"(round {continuation_round}/{MAX_FINAL_CONTINUATIONS})…"
+        )
+        write_messages = write_messages + [
+            {"role": "assistant", "content": response.content},
+            {
+                "role": "user",
+                "content": (
+                    "Your response was cut off by the token limit. "
+                    "Continue the Markdown document EXACTLY where it "
+                    "stopped — resume mid-sentence or mid-word if "
+                    "needed, do not repeat any text you already "
+                    "wrote, and do not add any preamble."
+                ),
+            },
+        ]
+        request_kwargs = dict(request_kwargs, messages=write_messages)
+        response = await _call_model(run, request_kwargs)
+        if response is None:
+            return None
+        text_parts.append(response.text)
+
+    text_combined = "".join(text_parts).strip()
+
+    if response.stop_reason == "max_tokens":
+        await on_message(
+            "⚠️ The model hit its output limit mid-turn even after "
+            f"{MAX_FINAL_CONTINUATIONS} continuation attempts. The "
+            "beat book may be incomplete."
+        )
+
+    # An update must keep every sentence of the book it revises. If
+    # the revision lost some, the model gets one chance to restore
+    # them; update_job.py checks the result again and refuses a book
+    # that is still missing any.
+    if revising and check_preserved is not None and text_combined \
+            and response.stop_reason != "max_tokens":
+        missing = check_preserved(text_combined)
+        trace["preservation"] = {"missing_first_try": len(missing)}
+        if missing:
+            await on_message(
+                f"The revision dropped or changed {len(missing)} sentence"
+                f"{'s' if len(missing) != 1 else ''} from the existing book. "
+                "Asking the model to restore them…"
+            )
+            retry_kwargs = dict(request_kwargs, messages=first_write_messages + [
+                {"role": "assistant", "content": [{"type": "text", "text": text_combined}]},
+                {"role": "user", "content": _restore_prompt(missing)},
+            ])
+            retry = await _call_model(run, retry_kwargs)
+            if retry is None:
+                return None
+            retried = retry.text.strip()
+            if retried and retry.stop_reason != "max_tokens":
+                still = check_preserved(retried)
+                trace["preservation"]["missing_after_retry"] = len(still)
+                if len(still) <= len(missing):
+                    text_combined = retried
+
+    trace["final_write"] = {
+        "continuation_rounds": continuation_round,
+        "truncated": response.stop_reason == "max_tokens",
+        "chars": len(text_combined),
+    }
+    return text_combined
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# AN EXPLORATION TURN
+# ─────────────────────────────────────────────────────────────────────────────
+
+# What an exploration turn tells the loop to do next.
+_NEXT_TURN, _END_RUN, _GAVE_UP = "next", "end", "gave up"
+
+
+async def _explore_turn(run: _Run, system: str) -> str:
+    """One request to the explore model, and whatever it asked for. Returns
+    _NEXT_TURN, _END_RUN (the conversation is over), or _GAVE_UP (the model
+    call failed for good and the reporter has been told)."""
+    request_kwargs = dict(
+        model=run.provider.explore_model,
+        max_tokens=4096,
+        system=system,
+        tools=TOOLS,
+        messages=run.messages,
+        throttle=False,
+    )
+    response = await _call_model(run, request_kwargs)
+    if response is None:
+        return _GAVE_UP
+
+    text_combined = response.text.strip()
+
+    if text_combined and text_combined != run.last_message_text:
+        await run.on_message(text_combined)
+        run.last_message_text = text_combined
+
+    stop_reason = response.stop_reason
+
+    # No tool use this turn = end of conversation, or we already wrote
+    # the beat book on the prior turn.
+    if stop_reason != "tool_use":
+        if stop_reason == "max_tokens":
+            await run.on_message(
+                "⚠️ The model hit its output limit mid-turn. The beat book "
+                "may be incomplete. Please try again with a tighter scope."
+            )
+            return _END_RUN
+        if run.beat_book_done:
+            return _END_RUN
+        # Agent stopped narrating without calling generate_beat_book.
+        # Push it forward instead of silently dropping the session.
+        _, threshold_met = run.progress()
+        run.messages.append({"role": "assistant", "content": response.content})
+        if threshold_met:
+            nudge = (
+                "You have met the coverage target on every listed topic. "
+                "Call `generate_beat_book` NOW with the full Markdown. "
+                "Do not reply with text — call the tool."
+            )
+        else:
+            nudge = (
+                "You stopped without calling a tool. Continue exploring: "
+                "use `read_stories_in_topic` on topics that still show "
+                "'needs more', then call `generate_beat_book`. Do not "
+                "reply with prose — call a tool."
+            )
+        run.messages.append({"role": "user", "content": nudge})
+        return _NEXT_TURN
+    if run.beat_book_done:
+        return _END_RUN
+
+    # Preserve the full assistant content (text + thinking + tool_use)
+    # verbatim so the next request stays coherent.
+    run.messages.append({"role": "assistant", "content": response.content})
+
+    tool_results = await _run_tools(run, response)
+    if tool_results:
+        run.messages.append({"role": "user", "content": tool_results})
+    return _NEXT_TURN
+
+
+async def _run_tools(run: _Run, response: ChatResponse) -> list[dict]:
+    """Run every tool call in ``response`` and return the tool_result blocks."""
+    tool_results: list[dict] = []
+    for block in response.content:
+        if block.get("type") != "tool_use":
+            continue
+
+        tool_name = block["name"]
+        tool_id = block["id"]
+        tool_input = block.get("input", {})
+
+        await _report_tool_status(run, tool_name, tool_input)
+
+        if tool_name == "generate_beat_book":
+            content_str = await _take_book_from_tool(run, tool_input)
+        else:
+            content_str = execute_local_tool(tool_name, tool_input, run.pipeline_result)
+            # Track research progress and append a status block so the
+            # model can self-check against the per-topic targets.
+            _track_reading(run, tool_name, tool_input)
+            progress, _ = run.progress()
+            content_str = f"{content_str}\n\n{progress}"
+            await _report_reading_progress(run)
+
+        run.trace["tool_calls"].append({
+            "t": round(time.time(), 1),
+            "turn": run.turn,
+            "tool": tool_name,
+            "input": {k: v for k, v in tool_input.items() if k != "markdown_content"},
+            "result_chars": len(content_str),
+        })
+        tool_results.append({
+            "type": "tool_result",
+            "tool_use_id": tool_id,
+            "content": _cap_tool_result(content_str),
+        })
+    return tool_results
+
+
+async def _report_tool_status(run: _Run, tool_name: str, tool_input: dict) -> None:
+    """Tell the frontend which tool is running and on what."""
+    if not run.on_tool_status:
+        return
+    pipeline_result = run.pipeline_result
+    desc = TOOL_DESCRIPTIONS.get(tool_name, tool_name)
+    detail = ""
+    story_count = 0
+    if tool_name == "read_stories_in_topic":
+        topic = tool_input.get("topic", "")
+        detail = topic
+        story_count = len(pipeline_result.topics.get(topic, []))
+    elif tool_name == "list_stories_in_topic":
+        detail = tool_input.get("topic", "")
+    elif tool_name == "read_story":
+        idx = tool_input.get("index", "")
+        story = pipeline_result.get_story(idx) if isinstance(idx, int) else None
+        detail = story.get("title", f"#{idx}")[:60] if story else f"#{idx}"
+        story_count = 1
+    elif tool_name == "search_stories":
+        detail = tool_input.get("query", "")
+    await run.on_tool_status(tool_name, desc, detail, story_count)
+
+
+async def _take_book_from_tool(run: _Run, tool_input: dict) -> str:
+    """The model called generate_beat_book itself: save the book if the reading
+    is done, refuse it if not. Returns the tool result."""
+    progress, threshold_met = run.progress()
+    if not threshold_met:
+        return (
+            "generate_beat_book REJECTED — research is incomplete.\n\n"
+            f"{progress}\n\n"
+            "Continue using list_stories_in_topic (for any topics you "
+            "haven't listed yet) and read_story to bring every listed "
+            "topic up to its target, then call generate_beat_book again. "
+            "Do not stop — the user will get no beat book if you abandon "
+            "the loop now."
+        )
+    run.finish_trace()
+    run.trace["final_write"] = {"via_tool": True}
+    await run.on_beat_book(
+        tool_input.get("filename", "beat_book.md"),
+        tool_input.get("markdown_content", ""),
+    )
+    run.beat_book_done = True
+    return "Beat book saved successfully. You may now give a brief closing message."
+
+
+def _track_reading(run: _Run, tool_name: str, tool_input: dict) -> None:
+    """Note which topics were listed and which stories were read or scanned."""
+    pipeline_result = run.pipeline_result
+    if tool_name == "list_stories_in_topic":
+        topic = tool_input.get("topic", "")
+        if topic and topic in pipeline_result.topics:
+            run.listed_topics.add(topic)
+    elif tool_name == "read_stories_in_topic":
+        # A scan returns 2,000-character excerpts. It used to credit
+        # five reads per topic, which met small targets outright:
+        # books were written without a single full story read.
+        topic = tool_input.get("topic", "")
+        if topic and topic in pipeline_result.topics:
+            run.listed_topics.add(topic)
+            run.scanned_indices.update(pipeline_result.topics[topic])
+    elif tool_name == "read_story":
+        idx = tool_input.get("index")
+        if isinstance(idx, int) and pipeline_result.get_story(idx) is not None:
+            run.read_indices.add(idx)
+
+
+async def _report_reading_progress(run: _Run) -> None:
+    """Tell the frontend how far the reading has got, as a percentage."""
+    if not run.on_agent_progress:
+        return
+    pipeline_result = run.pipeline_result
+    total_topics = len(pipeline_result.topics) or 1
+    topic_pct = 0.0
+    targets = read_targets(pipeline_result.topics, run.revising)
+    for topic, indices in pipeline_result.topics.items():
+        if not indices:
+            continue
+        target = targets.get(topic) or 1
+        read = sum(1 for i in indices if i in run.read_indices)
+        topic_pct += min(1.0, read / target) / total_topics
+    pct = round(topic_pct * 100)
+    label = f"Reviewing coverage — {len(run.listed_topics)}/{total_topics} topics"
+    try:
+        await run.on_agent_progress(pct, label)
+    except Exception:
+        pass
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# THE LOOP
+# ─────────────────────────────────────────────────────────────────────────────
+
+MAX_TURNS = 40
+
+
 async def run_agent(
     pipeline_result: PipelineResult,
     provider: ChatProvider,
@@ -895,7 +1473,7 @@ async def run_agent(
                       to keep the WebSocket connection alive.
         trace: optional dict the loop fills in with a record of the run —
                models, prompts, every model call's token usage, every tool
-               call, and the stories actually read. jobs.py writes it into the
+               call, and the stories actually read. The build writes it into the
                book's manifest so the reporter can see how the book was made.
         existing_book: Markdown of a book to update. The agent then reads only
                the stories in ``pipeline_result`` (the new ones) and writes the
@@ -941,112 +1519,7 @@ async def run_agent(
         **({"revising": True, "existing_book_words": current_words} if revising else {}),
     })
 
-    async def _api_call_with_heartbeat(**kwargs) -> ChatResponse:
-        """Run the provider call in a thread while sending heartbeats
-        every 15 seconds so the WebSocket doesn't time out during long turns."""
-        api_task = asyncio.create_task(
-            asyncio.to_thread(provider.create, **kwargs)
-        )
-        while not api_task.done():
-            try:
-                await asyncio.wait_for(asyncio.shield(api_task), timeout=15)
-            except asyncio.TimeoutError:
-                if on_heartbeat:
-                    try:
-                        await on_heartbeat()
-                    except Exception:
-                        pass
-            except Exception:
-                break
-        return await api_task
-
-    async def _call_with_retries(request_kwargs: dict) -> ChatResponse | None:
-        """Call the provider with rate-limit/connection/server-error retries.
-        Returns None (after notifying the user) once retries are exhausted
-        on a rate-limit or connection error; re-raises on a persistent
-        server error. Callers must treat a None return as "stop the agent
-        loop"."""
-        for rl_attempt in range(RATE_LIMIT_MAX_RETRIES + 1):
-            try:
-                print(f"[agent] turn {_turn}: calling "
-                      f"{request_kwargs['model']} "
-                      f"(force_generate={force_generate}, "
-                      f"max_tokens={request_kwargs['max_tokens']}, "
-                      f"messages={len(request_kwargs['messages'])})", flush=True)
-                response = await _api_call_with_heartbeat(**request_kwargs)
-                trace["model_calls"].append({
-                    "t": round(time.time(), 1),
-                    "turn": _turn,
-                    "model": request_kwargs["model"],
-                    "phase": "write" if force_generate else "explore",
-                    "stop_reason": response.stop_reason,
-                    "usage": dict(response.usage or {}),
-                })
-                print(f"[agent] turn {_turn}: stop_reason={response.stop_reason} "
-                      f"blocks={[b.get('type') for b in response.content]} "
-                      f"usage={response.usage}",
-                      flush=True)
-                return response
-            except ChatRateLimitError as e:
-                if rl_attempt >= RATE_LIMIT_MAX_RETRIES:
-                    await on_message(
-                        "⚠️ Rate limit persistently exceeded — please wait "
-                        "a few minutes and start a new session."
-                    )
-                    return None
-                pause = retry_pause(rl_attempt, e)
-                await on_message(
-                    f"⏸ Hit rate limit. Waiting {pause:.0f}s before retrying "
-                    f"(attempt {rl_attempt + 1}/{RATE_LIMIT_MAX_RETRIES})…"
-                )
-                await asyncio.sleep(pause)
-            except ChatConnectionError as e:
-                if rl_attempt >= RATE_LIMIT_MAX_RETRIES:
-                    await on_message(
-                        f"⚠️ Connection kept failing ({e}). "
-                        "Please check your network and start a new session."
-                    )
-                    return None
-                pause = min(30.0, 5.0 * (2 ** rl_attempt))
-                await on_message(
-                    f"⏸ Connection error ({e}). "
-                    f"Retrying in {pause:.0f}s "
-                    f"(attempt {rl_attempt + 1}/{RATE_LIMIT_MAX_RETRIES})…"
-                )
-                await asyncio.sleep(pause)
-            except ChatRefusedError as e:
-                # The same request would be declined again; don't retry it.
-                trace.setdefault("refusals", []).append(str(e))
-                await on_message(f"⚠️ The model declined to continue: {e}")
-                return None
-            except ChatServerError:
-                if rl_attempt >= RATE_LIMIT_MAX_RETRIES:
-                    raise
-                pause = min(30.0, 5.0 * (2 ** rl_attempt))
-                await on_message(
-                    f"⏸ Server error. Retrying in "
-                    f"{pause:.0f}s (attempt {rl_attempt + 1}/"
-                    f"{RATE_LIMIT_MAX_RETRIES})…"
-                )
-                await asyncio.sleep(pause)
-        return None
-
-    # Restrict to reporter-selected topics if provided.
-    # view_topics reads broad_topics and read_story/search_stories used to
-    # reach the whole corpus, so all three are scoped here — otherwise the
-    # agent still sees, and writes about, topics the reporter deselected.
-    if selected_topics:
-        from dataclasses import replace as _replace
-        wanted = set(selected_topics)
-        filtered = {t: v for t, v in pipeline_result.topics.items() if t in wanted}
-        allowed = frozenset(i for v in filtered.values() for i in v)
-        pipeline_result = _replace(
-            pipeline_result,
-            topics=filtered,
-            broad_topics={t: v for t, v in pipeline_result.broad_topics.items() if t in wanted},
-            allowed_indices=allowed,
-        )
-
+    pipeline_result = _scope_to_topics(pipeline_result, selected_topics)
     if pipeline_result.allowed_indices is not None:
         n_stories = len(pipeline_result.allowed_indices)
     else:
@@ -1054,416 +1527,60 @@ async def run_agent(
     trace["selected_topics"] = list(pipeline_result.topics.keys())
     trace["stories_in_scope"] = n_stories
     trace["read_targets"] = read_targets(pipeline_result.topics, revising)
-    n_topics  = len(pipeline_result.topics)
 
-    if revising:
-        opening = (
-            f"This beat book already exists. I've since added {n_stories} new news "
-            f"stories, which the system has filed under {n_topics} "
-            f"topic{'s' if n_topics != 1 else ''}. Please read the new stories and "
-            "produce the revised book, keeping all existing text. Start by exploring "
-            "the topics, read all of the new stories, then generate the revised beat "
-            f"book.\n\n<existing_book>\n{existing_book}\n</existing_book>"
-        )
-    else:
-        opening = (
-            f"I've uploaded {n_stories} news stories. The system has automatically "
-            f"discovered {n_topics} topics across them. Please build a comprehensive "
-            "beat book from these stories. Start by exploring the topics, read all "
-            "of them, then generate the beat book."
-        )
-    messages: list[dict] = [{"role": "user", "content": opening}]
-
-    last_message_text = ""
-    beat_book_done = False
-    on_beat_book = _without_preamble(on_beat_book, on_message)   # see strip_preamble
-
-    # Research-progress tracking. listed_topics is the set of topic labels the
-    # agent has called list_stories_in_topic on (a proxy for "topics the
-    # reporter selected"); read_indices is the set of story indices the
-    # agent has read via read_story. Both feed _progress_report, which is
-    # surfaced in every local tool result AND used to gate generate_beat_book.
-    listed_topics: set = set()
-    read_indices: set = set()       # read in full with read_story
-    scanned_indices: set = set()    # seen only as excerpts via read_stories_in_topic
-
+    run = _Run(
+        pipeline_result=pipeline_result, provider=provider, trace=trace, revising=revising,
+        on_message=on_message,
+        on_beat_book=_without_preamble(on_beat_book, on_message),   # see strip_preamble
+        on_tool_status=on_tool_status, on_heartbeat=on_heartbeat, on_agent_progress=on_agent_progress,
+        messages=[{"role": "user", "content": _opening_message(n_stories, len(pipeline_result.topics), existing_book)}],
+    )
     exploration_fired = False
 
-    def _finish_trace():
-        trace["stories_read"] = [
-            {"index": i, "title": pipeline_result.stories[i].get("title", "")}
-            for i in sorted(read_indices)
-        ]
-        trace["stories_scanned_only"] = [
-            {"index": i, "title": pipeline_result.stories[i].get("title", "")}
-            for i in sorted(scanned_indices - read_indices)
-        ]
-        trace["topics_listed"] = sorted(listed_topics)
-        trace["turns"] = _turn + 1
+    for turn in range(MAX_TURNS):
+        run.turn = turn
+        run.messages = _prune_history(run.messages)
 
-    MAX_TURNS = 40
-    _turn = 0
-    for _turn in range(MAX_TURNS):
-        messages = _prune_history(messages)
+        # Each turn either explores or, once the reading is done, writes.
+        _, threshold_met = run.progress()
+        run.writing = threshold_met and not run.beat_book_done
+        if not run.writing:
+            outcome = await _explore_turn(run, system_prompt)
+            if outcome == _GAVE_UP:
+                return
+            if outcome == _END_RUN:
+                break
+            continue
 
-        # Once coverage is met, FORCE the model to call generate_beat_book.
-        # Without forced tool_choice, Sonnet often narrates "I've reviewed
-        # everything" and ends the turn instead of producing the book.
-        _, threshold_met = _progress_report(
-            pipeline_result, listed_topics, read_indices, revising,
-        )
-        force_generate = threshold_met and not beat_book_done
-        if force_generate and on_exploration_done and not exploration_fired:
+        if on_exploration_done and not exploration_fired:
             exploration_fired = True
-            # Build a context doc with topic summaries + story excerpts for
+            # A context doc with topic summaries + story excerpts for
             # the research agent to start on in parallel.
-            context_lines = ["# Beat Book Research Context\n"]
-            for topic, indices in pipeline_result.topics.items():
-                context_lines.append(f"## {topic}\n")
-                for i in list(indices)[:6]:
-                    s = pipeline_result.get_story(i)
-                    if s:
-                        excerpt = " ".join(s.get("content", "").split()[:60])
-                        context_lines.append(f"- **{s.get('title','')}** — {excerpt}\n")
-                context_lines.append("")
-            context_doc = "\n".join(context_lines)
             try:
-                await on_exploration_done(context_doc)
+                await on_exploration_done(_research_context(pipeline_result))
             except Exception:
                 pass
-        if force_generate:
-            print(f"[agent] turn {_turn}: forcing generate_beat_book "
-                  f"(listed={len(listed_topics)}/{len(pipeline_result.topics)}, "
-                  f"read={len(read_indices)}/{len(pipeline_result.stories)})",
-                  flush=True)
-            if on_tool_status:
-                await on_tool_status(
-                    "generate_beat_book",
-                    "Writing the beat book",
-                    "Drafting the full Markdown — this takes 1–3 minutes…",
-                    0,
-                )
-            if on_agent_progress:
-                await on_agent_progress(100, "Writing the beat book")
-            await on_message(
-                "Coverage target met — writing the beat book now. "
-                "This step takes 1–3 minutes."
-            )
-        # Provider call blocks; offload to a worker thread so the
-        # WebSocket handler stays responsive. throttle=False: this is the
-        # interactive path — it must never queue behind background ingest
-        # normalization or cluster labeling (see AnthropicChatProvider.create).
-        if force_generate:
-            write_lead = ("Now write the full revised beat book in Markdown, with every "
-                          "existing sentence kept exactly as written. " if revising
-                          else "Now write the full beat book in Markdown. ")
-            headlines = coverage_list(pipeline_result, read_indices, revising)
-            trace["coverage_list_stories"] = headlines.count("\n- [") if headlines else 0
-            write_messages = list(messages) + [
-                {
-                    "role": "user",
-                    "content": (
-                        write_lead +
-                        "The exploration phase is over and tools are "
-                        "disabled — the earlier instruction to call "
-                        "tools no longer applies. Reply with ONLY "
-                        "the Markdown document — no preamble, no "
-                        "acknowledgement. Start directly with the "
-                        "title (`# ...`)."
-                        + (f"\n\n{headlines}" if headlines else "")
-                    ),
-                },
-            ]
-            first_write_messages = write_messages
-            request_kwargs = dict(
-                model=provider.agent_model,
-                max_tokens=final_max_tokens,
-                system=write_system_prompt,
-                tools=TOOLS,
-                tool_choice={"type": "none"},
-                messages=write_messages,
-                think=thinking_enabled(),
-                throttle=False,
-            )
-            response = await _call_with_retries(request_kwargs)
-            if response is None:
-                return
-
-            # The final write can hit the token ceiling mid-document. Ask the
-            # model to continue rather than silently saving a truncated book.
-            text_parts = [response.text]
-            continuation_round = 0
-            while (response.stop_reason == "max_tokens"
-                   and continuation_round < MAX_FINAL_CONTINUATIONS):
-                continuation_round += 1
-                if not response.text.strip():
-                    # A model that thinks can spend the whole budget before it
-                    # writes a word. There is nothing to continue: ask again
-                    # with more room.
-                    await on_message(
-                        "The model used its whole output budget before writing. "
-                        f"Asking again with more room (round {continuation_round}/{MAX_FINAL_CONTINUATIONS})…"
-                    )
-                    request_kwargs = dict(request_kwargs, max_tokens=min(
-                        MAX_OUTPUT_TOKENS, request_kwargs["max_tokens"] * 2))
-                    response = await _call_with_retries(request_kwargs)
-                    if response is None:
-                        return
-                    text_parts.append(response.text)
-                    continue
-                await on_message(
-                    f"Output hit the token limit — continuing the beat book "
-                    f"(round {continuation_round}/{MAX_FINAL_CONTINUATIONS})…"
-                )
-                write_messages = write_messages + [
-                    {"role": "assistant", "content": response.content},
-                    {
-                        "role": "user",
-                        "content": (
-                            "Your response was cut off by the token limit. "
-                            "Continue the Markdown document EXACTLY where it "
-                            "stopped — resume mid-sentence or mid-word if "
-                            "needed, do not repeat any text you already "
-                            "wrote, and do not add any preamble."
-                        ),
-                    },
-                ]
-                request_kwargs = dict(request_kwargs, messages=write_messages)
-                response = await _call_with_retries(request_kwargs)
-                if response is None:
-                    return
-                text_parts.append(response.text)
-
-            text_combined = "".join(text_parts).strip()
-
-            if response.stop_reason == "max_tokens":
-                await on_message(
-                    "⚠️ The model hit its output limit mid-turn even after "
-                    f"{MAX_FINAL_CONTINUATIONS} continuation attempts. The "
-                    "beat book may be incomplete."
-                )
-
-            # An update must keep every sentence of the book it revises. If
-            # the revision lost some, the model gets one chance to restore
-            # them; jobs.py checks the result again and refuses a book that
-            # is still missing any.
-            if revising and check_preserved is not None and text_combined \
-                    and response.stop_reason != "max_tokens":
-                missing = check_preserved(text_combined)
-                trace["preservation"] = {"missing_first_try": len(missing)}
-                if missing:
-                    await on_message(
-                        f"The revision dropped or changed {len(missing)} sentence"
-                        f"{'s' if len(missing) != 1 else ''} from the existing book. "
-                        "Asking the model to restore them…"
-                    )
-                    retry_kwargs = dict(request_kwargs, messages=first_write_messages + [
-                        {"role": "assistant", "content": [{"type": "text", "text": text_combined}]},
-                        {"role": "user", "content": _restore_prompt(missing)},
-                    ])
-                    retry = await _call_with_retries(retry_kwargs)
-                    if retry is None:
-                        return
-                    retried = retry.text.strip()
-                    if retried and retry.stop_reason != "max_tokens":
-                        still = check_preserved(retried)
-                        trace["preservation"]["missing_after_retry"] = len(still)
-                        if len(still) <= len(missing):
-                            text_combined = retried
-
-            trace["final_write"] = {
-                "continuation_rounds": continuation_round,
-                "truncated": response.stop_reason == "max_tokens",
-                "chars": len(text_combined),
-            }
-            # Final-write turn: the text body IS the beat book.
-            if text_combined:
-                _finish_trace()
-                await on_beat_book(_derive_filename(pipeline_result), text_combined)
-                beat_book_done = True
-                break
-            else:
-                await on_message(
-                    "⚠️ The model returned no Markdown on the final write. "
-                    "Try again."
-                )
-                break
-
-        request_kwargs = dict(
-            model=provider.explore_model,
-            max_tokens=4096,
-            system=system_prompt,
-            tools=TOOLS,
-            messages=messages,
-            throttle=False,
-        )
-        response = await _call_with_retries(request_kwargs)
-        if response is None:
+        await _announce_writing(run)
+        book = await _write_book(run, write_system_prompt, final_max_tokens, check_preserved)
+        if book is None:
             return
-
-        text_combined = response.text.strip()
-
-        if text_combined and text_combined != last_message_text:
-            await on_message(text_combined)
-            last_message_text = text_combined
-
-        stop_reason = response.stop_reason
-
-        # No tool use this turn = end of conversation, or we already wrote
-        # the beat book on the prior turn.
-        if stop_reason != "tool_use":
-            if stop_reason == "max_tokens":
-                await on_message(
-                    "⚠️ The model hit its output limit mid-turn. The beat book "
-                    "may be incomplete. Please try again with a tighter scope."
-                )
-                break
-            if beat_book_done:
-                break
-            # Agent stopped narrating without calling generate_beat_book.
-            # Push it forward instead of silently dropping the session.
-            _, threshold_met = _progress_report(
-                pipeline_result, listed_topics, read_indices, revising,
+        # Final-write turn: the text body IS the beat book.
+        if book:
+            run.finish_trace()
+            await run.on_beat_book(_derive_filename(pipeline_result), book)
+            run.beat_book_done = True
+        else:
+            await on_message(
+                "⚠️ The model returned no Markdown on the final write. "
+                "Try again."
             )
-            messages.append({"role": "assistant", "content": response.content})
-            if threshold_met:
-                nudge = (
-                    "You have met the coverage target on every listed topic. "
-                    "Call `generate_beat_book` NOW with the full Markdown. "
-                    "Do not reply with text — call the tool."
-                )
-            else:
-                nudge = (
-                    "You stopped without calling a tool. Continue exploring: "
-                    "use `read_stories_in_topic` on topics that still show "
-                    "'needs more', then call `generate_beat_book`. Do not "
-                    "reply with prose — call a tool."
-                )
-            messages.append({"role": "user", "content": nudge})
-            continue
-        if beat_book_done:
-            break
+        break
 
-        # Preserve the full assistant content (text + thinking + tool_use)
-        # verbatim so the next request stays coherent.
-        messages.append({"role": "assistant", "content": response.content})
-
-        tool_results: list[dict] = []
-        for block in response.content:
-            if block.get("type") != "tool_use":
-                continue
-
-            tool_name = block["name"]
-            tool_id = block["id"]
-            tool_input = block.get("input", {})
-
-            # Report tool status to the frontend
-            if on_tool_status:
-                desc = TOOL_DESCRIPTIONS.get(tool_name, tool_name)
-                detail = ""
-                story_count = 0
-                if tool_name == "read_stories_in_topic":
-                    topic = tool_input.get("topic", "")
-                    detail = topic
-                    story_count = len(pipeline_result.topics.get(topic, []))
-                elif tool_name == "list_stories_in_topic":
-                    detail = tool_input.get("topic", "")
-                elif tool_name == "read_story":
-                    idx = tool_input.get("index", "")
-                    story = pipeline_result.get_story(idx) if isinstance(idx, int) else None
-                    detail = story.get("title", f"#{idx}")[:60] if story else f"#{idx}"
-                    story_count = 1
-                elif tool_name == "search_stories":
-                    detail = tool_input.get("query", "")
-                await on_tool_status(tool_name, desc, detail, story_count)
-
-            if tool_name == "generate_beat_book":
-                progress, threshold_met = _progress_report(
-                    pipeline_result, listed_topics, read_indices, revising,
-                )
-                if not threshold_met:
-                    content_str = (
-                        "generate_beat_book REJECTED — research is incomplete.\n\n"
-                        f"{progress}\n\n"
-                        "Continue using list_stories_in_topic (for any topics you "
-                        "haven't listed yet) and read_story to bring every listed "
-                        "topic up to its target, then call generate_beat_book again. "
-                        "Do not stop — the user will get no beat book if you abandon "
-                        "the loop now."
-                    )
-                else:
-                    _finish_trace()
-                    trace["final_write"] = {"via_tool": True}
-                    await on_beat_book(
-                        tool_input.get("filename", "beat_book.md"),
-                        tool_input.get("markdown_content", ""),
-                    )
-                    content_str = "Beat book saved successfully. You may now give a brief closing message."
-                    beat_book_done = True
-
-            else:
-                content_str = execute_local_tool(tool_name, tool_input, pipeline_result)
-                # Track research progress and append a status block so the
-                # model can self-check against the per-topic targets.
-                if tool_name == "list_stories_in_topic":
-                    topic = tool_input.get("topic", "")
-                    if topic and topic in pipeline_result.topics:
-                        listed_topics.add(topic)
-                elif tool_name == "read_stories_in_topic":
-                    # A scan returns 2,000-character excerpts. It used to credit
-                    # five reads per topic, which met small targets outright:
-                    # books were written without a single full story read.
-                    topic = tool_input.get("topic", "")
-                    if topic and topic in pipeline_result.topics:
-                        listed_topics.add(topic)
-                        scanned_indices.update(pipeline_result.topics[topic])
-                elif tool_name == "read_story":
-                    idx = tool_input.get("index")
-                    if isinstance(idx, int) and pipeline_result.get_story(idx) is not None:
-                        read_indices.add(idx)
-                progress, _ = _progress_report(
-                    pipeline_result, listed_topics, read_indices, revising,
-                )
-                content_str = f"{content_str}\n\n{progress}"
-
-                if on_agent_progress:
-                    total_topics = len(pipeline_result.topics) or 1
-                    topic_pct = 0.0
-                    targets = read_targets(pipeline_result.topics, revising)
-                    for topic, indices in pipeline_result.topics.items():
-                        if not indices:
-                            continue
-                        target = targets.get(topic) or 1
-                        read = sum(1 for i in indices if i in read_indices)
-                        topic_pct += min(1.0, read / target) / total_topics
-                    pct = round(topic_pct * 100)
-                    label = f"Reviewing coverage — {len(listed_topics)}/{total_topics} topics"
-                    try:
-                        await on_agent_progress(pct, label)
-                    except Exception:
-                        pass
-
-            trace["tool_calls"].append({
-                "t": round(time.time(), 1),
-                "turn": _turn,
-                "tool": tool_name,
-                "input": {k: v for k, v in tool_input.items() if k != "markdown_content"},
-                "result_chars": len(content_str),
-            })
-            tool_results.append({
-                "type": "tool_result",
-                "tool_use_id": tool_id,
-                "content": _cap_tool_result(content_str),
-            })
-
-        if tool_results:
-            messages.append({"role": "user", "content": tool_results})
-
-    if not beat_book_done:
-        _finish_trace()
+    if not run.beat_book_done:
+        run.finish_trace()
         print(f"[agent] loop exited without writing beat book "
               f"(turn count exhausted or stop_reason mismatch). "
-              f"listed_topics={listed_topics}, read={len(read_indices)}", flush=True)
+              f"listed_topics={run.listed_topics}, read={len(run.read_indices)}", flush=True)
         await on_message(
             "⚠️ Agent stopped before producing a beat book. "
             "Try again, or check the server logs."
