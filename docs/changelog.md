@@ -1,5 +1,14 @@
 # Beat Book Builder — Changelog
 
+## Session: December 25, 2026 — Story ideas already in the coverage
+
+- Addresses issue 19: a book suggested story ideas that its own stories had already done. The agent reads a share of the stories, so it could not know.
+- When asked to write, the agent now gets the date and headline of every story in the selected topics, with a note on which it did not read in full, and is told to check each idea against the list.
+- After writing, each idea is compared with the closest stories and a small model says whether one already did it, did part of it, or did not. It must quote the story, and the app verifies the quote.
+- The reader marks a covered idea and opens the story at the quote. The text of the idea is never changed.
+- Ideas a story answers only in part are listed in the build record and not marked. On a 259-story test the model called six of seven ideas partial, each for the story the idea grew from; the prompt now says that case is open.
+- The check never fails a build. The build record lists the verdicts and any that were dropped for lacking a real quote.
+
 ## Session: December 25, 2026 — Folders and stacks
 
 - The library can be organized into folders, one level deep. Addresses issue 11. A book's menu has "Move to folder…"; deleting a folder returns its books to Unfiled.

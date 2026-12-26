@@ -52,6 +52,7 @@ from citation_matcher import (
 from embed_client import get_embed_client, get_embed_provider
 from chat_provider import ChatProvider, get_chat_provider
 from egress import egress_summary
+from idea_check import check_story_ideas
 from claim_evidence import (add_anchor_evidence, add_near_evidence, check_contradictions, check_outcomes,
                             classify_claims, explain_unsourced, recount)
 from draft_check import check_draft
@@ -415,6 +416,9 @@ async def _run_citation_step(
         # does ("Steele won" against "Steele lost") is flagged, not cited.
         contradicted = check_contradictions(entries, source_embeddings)
         recount(entries)
+        # Has a story already done one of the ideas the book suggests?
+        on_matcher_progress("ideas", 0.98, "Checking story ideas against the coverage…")
+        entries["stats"]["idea_check"] = check_story_ideas(entries, source_embeddings, embed_client, chat_provider)
         entries["stats"]["claim_sorting"] = sorting
         entries["stats"]["unsourced_reasons"] = explain_unsourced(entries, source_embeddings)
         entries["stats"]["cited_by_anchors"] = anchored

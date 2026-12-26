@@ -389,6 +389,18 @@
         </div>`;
     }
 
+    if (matchInfo && matchInfo.idea) {
+      const c = matchInfo.idea;
+      claimCardHtml = `
+        <div class="cited-claim-card idea-card fade-in" style="animation-delay: 0.08s">
+          <div class="cited-claim-label">This story may already have done the idea:</div>
+          <div class="cited-claim-text">${escapeHtml(String(c.idea || '').replace(/[*_`]+/g, ''))}</div>
+          <blockquote class="idea-quote">${escapeHtml(c.quote || '')}</blockquote>
+          <div class="match-strength">A model judged this from the passage quoted above, which the app found in this story. It can be wrong, and a follow-up can still be worth doing. Nothing in the book was changed.</div>
+          ${useRaw ? '<div class="cited-claim-arrow" aria-hidden="true">↓ the quoted passage is highlighted below.</div>' : ''}
+        </div>`;
+    }
+
     const articleHtml = `
       <div class="article-meta">
         <h1 class="fade-in" style="animation-delay: 0s">${escapeHtml(story.title || 'Untitled')}</h1>
@@ -628,6 +640,7 @@
     highlighting: 'Found the words that carry each match',
     anchors: 'Looked for claims whose names, figures and dates appear together in one story',
     sorting: 'Sorted unmatched claims into facts, analysis and suggestions',
+    ideas: 'Checked each story idea against the coverage',
   };
 
   // ── The panel ──
@@ -729,7 +742,8 @@
           ['Matched', `${fmtNum(stats.cited)} of ${fmtNum(stats.claims)} claims${stats.cited_by_anchors ? `, ${fmtNum(stats.cited_by_anchors)} of them on the names, figures and dates they state` : ''}`],
           ['Sorted', sorting ? `${escapeHtml(sorting.model || '')} labeled the rest: ${fmtNum(sorting.fact)} facts, ${fmtNum(sorting.analysis)} analysis, ${fmtNum(sorting.suggestion)} suggestions` : ''],
           ['Cutoff', typeof cal.threshold === 'number' ? `${fmtSim(cal.threshold)}. <span class="bt-muted">A passage must be at least this similar to count as a match. It's set from how similar unrelated passages in your stories are.</span>` : ''],
-          ['Sent', btEgress(m, ['Match citations', 'Sort unsourced claims'])],
+          ['Story ideas', ideaRow(stats.idea_check)],
+          ['Sent', btEgress(m, ['Match citations', 'Sort unsourced claims', 'Check story ideas'])],
         ]),
       }));
     }
@@ -744,6 +758,17 @@
     }));
 
     return `<div class="bt"><ol class="bt-stages">${list.join('')}</ol></div>`;
+  }
+
+  // What the idea check found, for the build record.
+  function ideaRow(ic) {
+    if (!ic || !ic.ideas) return '';
+    const judged = (ic.covered || 0) + (ic.partial || 0) + (ic.open || 0);
+    if (!judged) return `${fmtNum(ic.ideas)} ideas; the check did not run${(ic.errors || []).length ? `: ${escapeHtml(ic.errors[0])}` : ''}.`;
+    const hits = (ic.results || []).filter(r => r.verdict !== 'open');
+    const dropped = ic.unverified ? ` ${fmtNum(ic.unverified)} more ${ic.unverified === 1 ? 'was' : 'were'} called covered, but the quote was not in the story, so ${ic.unverified === 1 ? 'it counts' : 'they count'} as open.` : '';
+    return `${escapeHtml(ic.model || 'A model')} compared ${fmtNum(judged)} ideas with the closest stories: ${fmtNum(ic.covered || 0)} already covered and marked in the book, ${fmtNum(ic.partial || 0)} that a story answers in part, ${fmtNum(ic.open || 0)} open.${dropped}`
+      + (hits.length ? `<ul class="bt-ideas">${hits.map(r => `<li><strong>${r.verdict === 'covered' ? 'Covered' : 'In part'}:</strong> ${escapeHtml(String(r.idea || '').replace(/[*_`]+/g, '').slice(0, 110))}… <span class="bt-muted">in “${escapeHtml(r.article_title || 'Untitled')}”</span></li>`).join('')}</ul>` : '');
   }
 
   async function openManifest() {
@@ -955,6 +980,22 @@
     return `No source found. ${base}${detail} Check it before relying on it.`;
   }
 
+  // Only a fully covered idea is marked. Partial verdicts are in the build record.
+  const IDEA_VERDICT = {
+    covered: { label: 'Already covered', title: 'A story in this book\'s coverage appears to have done this idea already. Open it to check.' },
+  };
+  let ideaChecks = [];
+
+  function openIdea(i) {
+    const c = ideaChecks[i];
+    if (!c) return;
+    openArticle(c.article_id, {
+      idea: c,
+      passageOffset: typeof c.quote_offset === 'number' ? c.quote_offset : 0,
+      passageLength: typeof c.quote_offset === 'number' ? (c.quote || '').length : 0,
+    });
+  }
+
   function decorateEntry(entry, number, prov) {
     const content = entry.content;
     if (prov === 'unsupported') {
@@ -963,7 +1004,12 @@
     }
     const cite = number != null ? `[[CITE:${number}]]` : '';
     if (entry.passthrough || !prov) return cite ? `${content}${cite}` : content;
-    const badge = prov === 'web' ? `[[WEB:${entry.web_basis || 'unknown'}:${webSupportId(entry)}]]` : '';
+    let badge = prov === 'web' ? `[[WEB:${entry.web_basis || 'unknown'}:${webSupportId(entry)}]]` : '';
+    // A story idea the coverage has already done, in whole or in part.
+    if (entry.idea_check && entry.idea_check.article_id && IDEA_VERDICT[entry.idea_check.verdict]) {
+      ideaChecks.push({ ...entry.idea_check, idea: entry.content });
+      badge += `[[IDEA:${ideaChecks.length - 1}]]`;
+    }
     if (entry.kind === 'table_row') {
       const trimmed = content.replace(/\s+$/, '');
       const cut = trimmed.lastIndexOf('|');
@@ -1256,6 +1302,7 @@
     calibration = (beatbookData && beatbookData.calibration) || null;
     webSupports = [];
     unsourcedNotes = [];
+    ideaChecks = [];
 
     const sourceKey = (p) => `${p.article_id}::${p.passage_offset ?? 'x'}::${p.passage_length ?? 'x'}`;
 
@@ -1364,6 +1411,11 @@
       .replace(/\[\[PV:analysis\]\]/g, '<span class="claim claim-analysis" title="Analysis or interpretation: a characterization no record could confirm. Labeled, not fact-checked.">')
       .replace(/\[\[PV:(corpus|web|unsupported|guidance)\]\]/g, (_, p) => `<span class="claim claim-${p}">`)
       .replace(/\[\[\/PV\]\]/g, '</span>')
+      .replace(/\[\[IDEA:(\d+)\]\]/g, (_, i) => {
+        const c = ideaChecks[+i], v = c && IDEA_VERDICT[c.verdict];
+        if (!v) return '';
+        return `<button type="button" class="idea-badge idea-${c.verdict}" data-reader-action="idea" data-i="${+i}" title="${escapeHtml(`${v.title} Story: ${c.article_title || 'Untitled'}`)}">${v.label}</button>`;
+      })
       .replace(/\[\[WEB:(\w+):(\d*)\]\]/g, (_, basis, sid) => {
         const b = WEB_BASIS[basis] || WEB_BASIS.unknown;
         const sup = sid !== '' ? webSupports[+sid] : null;
@@ -1513,6 +1565,7 @@
       'cite': (el) => openCitation(+el.dataset.n),
       'support': (el) => openSupport(+el.dataset.n, +el.dataset.k),
       'web-fact': (el) => openWebFact(+el.dataset.i),
+      'idea': (el) => openIdea(+el.dataset.i),
       'toggle-quote': (el) => toggleQuote(el),
       'toggle-sourcing': () => toggleSourcing(),
       'toggle-new': (el) => toggleNew(el),
