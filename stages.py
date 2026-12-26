@@ -9,6 +9,7 @@ funnelled through a plain ``queue.Queue`` that the loop drains and re-emits;
 from __future__ import annotations
 
 import asyncio
+import os
 import queue as _queue
 import time
 import traceback
@@ -17,6 +18,7 @@ from typing import Awaitable, Callable, Dict, List, Optional
 
 import store
 import agent
+import research_agent as _research_mod
 from research_agent import run_research_agent
 from citation_matcher import _claim_key
 from citation_matcher import _segment_markdown
@@ -36,6 +38,40 @@ run_agent = agent.run_agent
 
 SANDBOX_ROOT = store.OUTPUT_DIR / "sandboxes"
 SANDBOX_ROOT.mkdir(exist_ok=True)
+
+
+def missing_key(anthropic_key: str, chat_provider, web_research: bool, job: str) -> str:
+    """What to tell the reporter when a step needs an Anthropic key and there is
+    none, else "". Anthropic is needed only by the steps that use it: the chat
+    model, unless an Ollama model does that work, and web research when it's on
+    and runs on Claude. An all-Ollama setup, or Ollama writing with research
+    off, needs no key. ``job`` names the work in the message ("this build")."""
+    chat_on_anthropic = (type(chat_provider).__name__ == "AnthropicChatProvider" if chat_provider is not None
+                         else os.environ.get("CHAT_PROVIDER", "anthropic").strip().lower() != "ollama")
+    research_on_anthropic = web_research and _research_mod.research_provider()["provider"] == "anthropic"
+    if anthropic_key or not (chat_on_anthropic or research_on_anthropic):
+        return ""
+    why = "web research" if research_on_anthropic and not chat_on_anthropic else job
+    return f"ANTHROPIC_API_KEY not configured ({why} needs it)."
+
+
+def agent_callbacks(emit: Callable[[dict], Awaitable[None]]) -> dict:
+    """The writing agent's progress callbacks, each passing its news to ``emit``."""
+    async def on_message(text: str):
+        await emit({"type": "message", "text": text})
+
+    async def on_heartbeat():
+        await emit({"type": "heartbeat"})
+
+    async def on_tool_status(tool_name: str, tool_desc: str, detail: str, story_count: int = 0):
+        await emit({"type": "tool_status", "tool_name": tool_name, "tool": tool_desc,
+                    "detail": detail, "story_count": story_count})
+
+    async def on_agent_progress(pct: float, label: str):
+        await emit({"type": "agent_progress", "pct": pct, "label": label})
+
+    return {"on_message": on_message, "on_heartbeat": on_heartbeat,
+            "on_tool_status": on_tool_status, "on_agent_progress": on_agent_progress}
 
 
 # ── Web-claim basis ──────────────────────────────────────────────────────────

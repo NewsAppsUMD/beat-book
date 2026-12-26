@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import time
 import traceback
 from typing import Any, Awaitable, Callable, List, Optional
@@ -13,15 +12,13 @@ from urllib.parse import quote
 import stages
 import store
 from agent import _final_max_tokens
-from embed_client import get_embed_provider
 from chat_provider import ChatProvider, get_chat_provider
 from egress import egress_summary
 from draft_check import check_draft
 from trim import needs_trim, trim_draft
 from env_settings import ENV_OVERRIDES
-import research_agent as _research_mod
-from build_record import (MANIFEST_VERSION, chat_effort, corpus_record, draft_diff, record_stage,
-                          research_record, title_from_markdown, write_json)
+from build_record import (MANIFEST_VERSION, close, corpus_record, draft_diff, providers_record, record_stage,
+                          title_from_markdown, write_json)
 from stages import run_citation_step, run_research_step, with_instructions
 
 
@@ -46,16 +43,10 @@ async def run_generation(
     stem = book["stem"] if book else f"beat_book_{book_id}"
     filename = f"{stem}.md"
 
-    # Anthropic is needed only by the steps that use it: writing, unless an
-    # Ollama model writes, and web research when it's on and runs on Claude.
-    # An all-Ollama setup, or Ollama writing with research off, needs no key.
-    writes_on_anthropic = (type(chat_provider).__name__ == "AnthropicChatProvider" if chat_provider is not None
-                           else os.environ.get("CHAT_PROVIDER", "anthropic").strip().lower() != "ollama")
-    research_on_anthropic = web_research and _research_mod.research_provider()["provider"] == "anthropic"
-    if not anthropic_key and (writes_on_anthropic or research_on_anthropic):
-        why = "web research" if research_on_anthropic and not writes_on_anthropic else "this build"
-        store.update_book(book_id, status="failed", error=f"ANTHROPIC_API_KEY not configured ({why} needs it).")
-        await emit({"type": "error", "text": f"ANTHROPIC_API_KEY not configured ({why} needs it)."})
+    no_key = stages.missing_key(anthropic_key, chat_provider, web_research, "this build")
+    if no_key:
+        store.update_book(book_id, status="failed", error=no_key)
+        await emit({"type": "error", "text": no_key})
         await emit({"type": "status", "status": "failed"})
         return
 
@@ -77,22 +68,8 @@ async def run_generation(
         "target_words": target_words,
         "custom_instructions": custom_instructions,
         "selected_topics": list(selected_topics),
-        "providers": {
-            "chat": {
-                "provider": type(chat_provider).__name__,
-                "explore_model": getattr(chat_provider, "explore_model", ""),
-                "write_model": getattr(chat_provider, "agent_model", ""),
-                "label_model": getattr(chat_provider, "label_model", ""),
-                "normalize_model": getattr(chat_provider, "normalize_model", ""),
-                "effort": chat_effort(chat_provider),
-            },
-            "embeddings": {
-                "provider": get_embed_provider(),
-                "model": getattr(embed_client, "model_name", None) if embed_client else None,
-            },
-            "research": (research_record() if web_research
-                         else {"provider": None, "model": None, "skipped": True}),
-        },
+        "providers": providers_record(
+            chat_provider, getattr(embed_client, "model_name", None) if embed_client else None, web_research),
         "web_research": web_research,
         "egress": egress_summary(web_research),
         # .env settings a shell variable overrode when the server started.
@@ -111,9 +88,7 @@ async def run_generation(
         record_stage(manifest, name, started)
 
     def _save_manifest(status: str) -> None:
-        manifest["status"] = status
-        manifest["finished_at"] = time.time()
-        manifest["seconds"] = round(manifest["finished_at"] - t_start, 1)
+        close(manifest, status, t_start)
         try:
             write_json(manifest_path, manifest)
         except Exception:
@@ -124,22 +99,6 @@ async def run_generation(
     loop = asyncio.get_event_loop()
     sandbox_dir = stages.SANDBOX_ROOT / book_id
     sandbox_dir.mkdir(parents=True, exist_ok=True)
-
-    # ── Agent callbacks (ported from the old agent_ws; ws.send_json -> emit) ──
-    async def on_message(text: str):
-        await emit({"type": "message", "text": text})
-
-    async def on_heartbeat():
-        await emit({"type": "heartbeat"})
-
-    async def on_tool_status(tool_name: str, tool_desc: str, detail: str, story_count: int = 0):
-        await emit({
-            "type": "tool_status", "tool_name": tool_name, "tool": tool_desc,
-            "detail": detail, "story_count": story_count,
-        })
-
-    async def on_agent_progress(pct: float, label: str):
-        await emit({"type": "agent_progress", "pct": pct, "label": label})
 
     book_written = False
 
@@ -239,11 +198,8 @@ async def run_generation(
         await stages.run_agent(
             pipeline_result=pipeline_result,
             provider=chat_provider,
-            on_message=on_message,
             on_beat_book=on_beat_book,
-            on_tool_status=on_tool_status,
-            on_heartbeat=on_heartbeat,
-            on_agent_progress=on_agent_progress,
+            **stages.agent_callbacks(emit),
             on_exploration_done=on_exploration_done,
             selected_topics=selected_topics,
             style=style,

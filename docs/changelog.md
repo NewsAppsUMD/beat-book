@@ -1,5 +1,13 @@
 # Beat Book Builder — Changelog
 
+## Session: December 25, 2026 — jobs.py split by stage
+
+- `jobs.py` was 1,166 lines doing five jobs. It now holds only the queue and its worker (164 lines).
+- `build_job.py` has `run_generation`, `update_job.py` has `run_update`, `stages.py` has the research and citation steps both use, and `build_record.py` has the pieces that write the manifest.
+- The build and the update no longer each spell out the Anthropic key rule, the agent's progress callbacks and the provider record; each is one shared function.
+- The output folder is read from `store` only. Both jobs call the writing agent as `stages.run_agent`, so a test or an evaluation stands in for it in one place.
+- No change to how the app behaves.
+
 ## Session: December 25, 2026 — Test helpers and housekeeping
 
 - The stand-ins that test files borrowed from each other (the fake embedder, the fake Anthropic and HTTP clients, the isolated library, a built book) are in `tests/helpers.py`. No test file imports another.

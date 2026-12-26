@@ -18,13 +18,12 @@ import store
 import update
 from agent import revise_target_words
 from citation_matcher import claims_in_markdown
-from embed_client import get_embed_provider
 from chat_provider import ChatProvider, get_chat_provider
 from egress import egress_summary
 from draft_check import check_draft
 from env_settings import ENV_OVERRIDES
-import research_agent as _research_mod
-from build_record import MANIFEST_VERSION, chat_effort, corpus_record, draft_diff, record_stage, research_record, write_json
+from build_record import (MANIFEST_VERSION, close, corpus_record, draft_diff, providers_record, record_stage,
+                          write_json)
 from stages import run_citation_step, run_research_step, with_instructions
 
 
@@ -118,15 +117,11 @@ async def run_update(
     # book was built with. "Refresh web research" is the action that does.
     do_research = kind == "research"
 
-    # The same key rules as a build: Anthropic is needed only by the steps that use it. The chat
-    # model writes the revision and also sorts unsourced claims when citing, so either kind needs it.
-    chat_on_anthropic = (
-        type(chat_provider).__name__ == "AnthropicChatProvider" if chat_provider is not None
-        else os.environ.get("CHAT_PROVIDER", "anthropic").strip().lower() != "ollama")
-    research_on_anthropic = do_research and _research_mod.research_provider()["provider"] == "anthropic"
-    if not anthropic_key and (chat_on_anthropic or research_on_anthropic):
-        why = "web research" if research_on_anthropic and not chat_on_anthropic else "this update"
-        return await fail(f"ANTHROPIC_API_KEY not configured ({why} needs it).")
+    # The same key rules as a build. The chat model writes the revision and also sorts
+    # unsourced claims when citing, so either kind of update needs it.
+    no_key = stages.missing_key(anthropic_key, chat_provider, do_research, "this update")
+    if no_key:
+        return await fail(no_key)
 
     store.update_book(book_id, status="updating", update_error="")
     await emit({"type": "status", "status": "updating"})
@@ -162,22 +157,8 @@ async def run_update(
             "target_words": revise_target_words(len(current_md.split())),
             "custom_instructions": instructions,
             "selected_topics": list(book.get("selected_topics") or []),
-            "providers": {
-                "chat": {
-                    "provider": type(chat_provider).__name__,
-                    "explore_model": getattr(chat_provider, "explore_model", ""),
-                    "write_model": getattr(chat_provider, "agent_model", ""),
-                    "label_model": getattr(chat_provider, "label_model", ""),
-                    "normalize_model": getattr(chat_provider, "normalize_model", ""),
-                    "effort": chat_effort(chat_provider),
-                },
-                "embeddings": {
-                    "provider": get_embed_provider(),
-                    "model": getattr(embed_client, "model_name", None) or embed_model,
-                },
-                "research": (research_record() if do_research
-                             else {"provider": None, "model": None, "skipped": True}),
-            },
+            "providers": providers_record(
+                chat_provider, getattr(embed_client, "model_name", None) or embed_model, do_research),
             "web_research": do_research,
             "egress": egress_summary(do_research),
             "settings_from_shell": list(ENV_OVERRIDES),
@@ -224,29 +205,13 @@ async def run_update(
             async def on_beat_book(_name: str, markdown: str):
                 captured.append(markdown)
 
-            async def on_message(text: str):
-                await emit({"type": "message", "text": text})
-
-            async def on_heartbeat():
-                await emit({"type": "heartbeat"})
-
-            async def on_tool_status(tool_name: str, tool_desc: str, detail: str, story_count: int = 0):
-                await emit({"type": "tool_status", "tool_name": tool_name, "tool": tool_desc,
-                            "detail": detail, "story_count": story_count})
-
-            async def on_agent_progress(pct: float, label: str):
-                await emit({"type": "agent_progress", "pct": pct, "label": label})
-
             t_agent = time.time()
             manifest["agent"] = agent_trace
             await stages.run_agent(
                 pipeline_result=assignment.scoped,
                 provider=chat_provider,
-                on_message=on_message,
                 on_beat_book=on_beat_book,
-                on_tool_status=on_tool_status,
-                on_heartbeat=on_heartbeat,
-                on_agent_progress=on_agent_progress,
+                **stages.agent_callbacks(emit),
                 selected_topics=list(assignment.scoped.topics),
                 style=book.get("style") or "narrative",
                 target_words=book.get("target_words") or 2000,
@@ -351,9 +316,7 @@ async def run_update(
             "changes": changes,
             "previous_manifest": f"versions/{stem}/v{n}/{stem}.manifest.json",
         }
-        manifest["status"] = "ready"
-        manifest["finished_at"] = time.time()
-        manifest["seconds"] = round(manifest["finished_at"] - t_start, 1)
+        close(manifest, "ready", t_start)
         try:
             _write_files_together({
                 store.OUTPUT_DIR / filename: final_md,

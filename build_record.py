@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 import model_caps
+from embed_client import get_embed_provider
 import research_agent as _research_mod
 
 
@@ -91,3 +92,27 @@ def research_record() -> dict:
 
 def record_stage(manifest: dict, name: str, started: float) -> None:
     manifest["stages"][name] = {"started_at": started, "seconds": round(time.time() - started, 1)}
+
+
+def providers_record(chat_provider, embed_model: Optional[str], web_research: bool) -> dict:
+    """Which provider and model did each job, for the manifest's ``providers``."""
+    return {
+        "chat": {
+            "provider": type(chat_provider).__name__,
+            "explore_model": getattr(chat_provider, "explore_model", ""),
+            "write_model": getattr(chat_provider, "agent_model", ""),
+            "label_model": getattr(chat_provider, "label_model", ""),
+            "normalize_model": getattr(chat_provider, "normalize_model", ""),
+            "effort": chat_effort(chat_provider),
+        },
+        "embeddings": {"provider": get_embed_provider(), "model": embed_model},
+        "research": (research_record() if web_research
+                     else {"provider": None, "model": None, "skipped": True}),
+    }
+
+
+def close(manifest: dict, status: str, started: float) -> None:
+    """Stamp the outcome and how long the whole job took."""
+    manifest["status"] = status
+    manifest["finished_at"] = time.time()
+    manifest["seconds"] = round(manifest["finished_at"] - started, 1)
