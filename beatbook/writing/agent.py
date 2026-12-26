@@ -1050,20 +1050,6 @@ def _opening_message(n_stories: int, n_topics: int, existing_book: str | None) -
     )
 
 
-def _research_context(pipeline_result: PipelineResult) -> str:
-    """Topic summaries + story excerpts, for ``on_exploration_done``."""
-    context_lines = ["# Beat Book Research Context\n"]
-    for topic, indices in pipeline_result.topics.items():
-        context_lines.append(f"## {topic}\n")
-        for i in list(indices)[:6]:
-            s = pipeline_result.get_story(i)
-            if s:
-                excerpt = " ".join(s.get("content", "").split()[:60])
-                context_lines.append(f"- **{s.get('title','')}** — {excerpt}\n")
-        context_lines.append("")
-    return "\n".join(context_lines)
-
-
 # ─────────────────────────────────────────────────────────────────────────────
 # THE FINAL WRITE
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1448,7 +1434,6 @@ async def run_agent(
     on_tool_status: ToolStatusCallback = None,
     on_heartbeat: Callable[[], Awaitable[None]] = None,
     on_agent_progress: Callable[[float, str], Awaitable[None]] = None,
-    on_exploration_done: Callable[[str], Awaitable[None]] = None,
     selected_topics: list[str] | None = None,
     style: str = "narrative",
     target_words: int = DEFAULT_TARGET_WORDS,
@@ -1535,7 +1520,6 @@ async def run_agent(
         on_tool_status=on_tool_status, on_heartbeat=on_heartbeat, on_agent_progress=on_agent_progress,
         messages=[{"role": "user", "content": _opening_message(n_stories, len(pipeline_result.topics), existing_book)}],
     )
-    exploration_fired = False
 
     for turn in range(MAX_TURNS):
         run.turn = turn
@@ -1552,14 +1536,6 @@ async def run_agent(
                 break
             continue
 
-        if on_exploration_done and not exploration_fired:
-            exploration_fired = True
-            # A context doc with topic summaries + story excerpts for
-            # the research agent to start on in parallel.
-            try:
-                await on_exploration_done(_research_context(pipeline_result))
-            except Exception:
-                pass
         await _announce_writing(run)
         book = await _write_book(run, write_system_prompt, final_max_tokens, check_preserved)
         if book is None:

@@ -102,9 +102,6 @@ async def run_generation(
 
     book_written = False
 
-    async def on_exploration_done(context_doc: str):
-        pass
-
     async def on_beat_book(_agent_filename: str, markdown: str):
         """Run research on the real draft, write outputs, run citations."""
         nonlocal book_written
@@ -200,7 +197,6 @@ async def run_generation(
             provider=chat_provider,
             on_beat_book=on_beat_book,
             **stages.agent_callbacks(emit),
-            on_exploration_done=on_exploration_done,
             selected_topics=selected_topics,
             style=style,
             target_words=target_words,
