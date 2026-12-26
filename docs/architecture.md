@@ -32,7 +32,7 @@ The server is **FastAPI** on **Uvicorn**. Ingest and pipeline work run in a thre
 
 ## The App Shell
 
-**Files:** `static/index.html`, `static/app.js`, `static/style.css`
+**Files:** `static/index.html`, `static/app.js`, `static/base.css`, `static/create.css`, `static/shell.css`
 
 A no-framework single-page app with a persistent **sidebar** and a **main panel** that swaps between three views.
 
@@ -170,7 +170,7 @@ The writing agent uses Anthropic [tool use](https://docs.claude.com/en/docs/agen
 
 ## The Reader
 
-**File:** `static/reader.js` (styled in `static/style.css`)
+**Files:** `static/reader.js`, with its helpers in `static/reader-html.js` and the build timeline in `static/build-record.js` (styled in `static/reader.css`)
 
 The reader renders a finished book inline in the main panel. It loads the book's citation entries and source stories from `GET /books/{id}/files/entries` and `/files/sources`, renders the Markdown with [marked](https://marked.js.org/) (vendored at `static/vendor/marked.min.js`), and computes academic-style inline `[N]` citation chips plus a "Sources" footnote list. Hovering a chip previews the source; clicking it opens the source article in a side panel with the matched passage highlighted. A section navigator and reading-progress bar live in the reader's header. The reading column is sized so opening the source panel never reflows the body text.
 

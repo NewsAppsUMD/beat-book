@@ -193,7 +193,12 @@ beat-book/
 │   ├── index.html              # App shell — sidebar + library / create / reader + search palette
 │   ├── app.js                  # Shell logic — router, book store, ingest/preview/pipeline, WS
 │   ├── reader.js               # Inline beat-book reader (citations, source panel, section nav)
-│   ├── style.css               # Styles (design tokens in :root)
+│   ├── reader-html.js          # Reader helpers with no state: escaping, the HTML sanitizer, story text
+│   ├── build-record.js         # The "How this book was made" timeline
+│   ├── base.css                # Design tokens in :root, reset
+│   ├── create.css              # The New Beat Book screens
+│   ├── shell.css               # Sidebar, library, search
+│   ├── reader.css              # The reader
 │   └── vendor/marked.min.js    # Vendored Markdown renderer
 ├── tests/                      # pytest suite, no API calls: `make test`. Shared stand-ins are in tests/helpers.py
 ├── evals/research_eval.py      # Evaluation: fixed corpora, repeated runs, targets
