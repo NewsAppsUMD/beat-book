@@ -69,10 +69,10 @@ Change these with `fly secrets set` or under `[env]` in `fly.toml`.
 ## Try it on your own computer
 
 ```bash
-DEMO_MODE=1 INVITE_CODES=test DATA_DIR=/tmp/beatbook-demo make run
+make demo
 ```
 
-This uses your `.env` for embeddings and asks for an Anthropic key in the browser. Open it in a second browser to see that the two can't see each other's books.
+The invite code is `test`. It takes `OPENAI_API_KEY` from your `.env`, asks for an Anthropic key in the browser, and keeps its data in `/tmp/beatbook-demo`, away from your own books. Without an OpenAI key, `make demo DEMO_EMBED=ollama` uses local embeddings instead. Open it in a second browser to see that the two can't see each other's books.
 
 ## Jina instead of OpenAI
 

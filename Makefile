@@ -1,4 +1,4 @@
-.PHONY: install run dev test lint clean help
+.PHONY: install run dev demo test lint clean help
 
 PYTHON     := python3
 VENV       := .venv
@@ -14,6 +14,7 @@ help:
 	@echo "  install   Create venv and install dependencies"
 	@echo "  run       Start the server (production-style, single worker)"
 	@echo "  dev       Start the server with auto-reload (development)"
+	@echo "  demo      Try the hosted demo on this computer (invite code: test)"
 	@echo "  test      Run the test suite (no API calls)"
 	@echo "  lint      Run pyflakes on the code, the tests and the evals"
 	@echo "  clean     Remove venv, __pycache__, and .cache"
@@ -43,6 +44,17 @@ run: $(VENV)/bin/activate
 
 dev: $(VENV)/bin/activate
 	$(UVICORN) app:app --host $(HOST) --port $(PORT) --reload --reload-exclude output
+
+# The hosted demo as visitors would see it (docs/hosting.md), with its own data
+# and the embeddings it uses when hosted. OPENAI_API_KEY comes from .env;
+# without one, `make demo DEMO_EMBED=ollama` uses local embeddings.
+DEMO_DATA  ?= /tmp/beatbook-demo
+DEMO_EMBED ?= openai
+
+demo: $(VENV)/bin/activate
+	@echo "Open http://$(HOST):$(PORT) and enter the invite code: test"
+	DEMO_MODE=1 INVITE_CODES=test DATA_DIR=$(DEMO_DATA) EMBED_PROVIDER=$(DEMO_EMBED) \
+	  $(UVICORN) app:app --host $(HOST) --port $(PORT)
 
 # ── Quality ───────────────────────────────────────────────────────────────────
 

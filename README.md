@@ -211,7 +211,7 @@ beat-book/
 ├── docs/                       # Architecture deep-dives
 ├── requirements.txt            # Python dependencies
 ├── requirements-dev.txt        # pytest and pyflakes, for `make test` and `make lint`
-├── Makefile                    # install, run, dev, test, lint, clean
+├── Makefile                    # install, run, dev, demo, test, lint, clean
 ├── .env.example                # Template for required API keys
 ├── output/                     # Generated beat books + library.json + sandboxes/ (gitignored)
 └── .cache/                     # Embedding and web page caches (auto-generated)

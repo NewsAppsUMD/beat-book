@@ -6,8 +6,9 @@ __pycache__/
 # Virtualenv (created by `make install`)
 .venv/
 
-# Environment
-.env
+# Environment: every .env file but the template, since they hold keys
+.env*
+!.env.example
 
 # Caches
 .cache/
