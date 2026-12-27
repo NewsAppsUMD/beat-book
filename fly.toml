@@ -1,0 +1,35 @@
+# The hosted demo on Fly.io. See docs/hosting.md.
+app = "beat-book-demo"          # change to your app's name
+primary_region = "iad"
+kill_timeout = 30
+
+[build]
+
+[env]
+  DEMO_MODE = "1"
+  DATA_DIR = "/data"
+
+# One machine, always on. The queue lives in memory, so a second machine would
+# have its own, and one that stopped itself would lose the book it was making.
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = false
+
+  [[http_service.checks]]
+    grace_period = "60s"
+    interval = "30s"
+    timeout = "5s"
+    path = "/healthz"
+
+[[mounts]]
+  source = "beatbook_data"
+  destination = "/data"
+  initial_size = "3GB"
+  # Snapshots would keep visitors' stories for days after they were deleted.
+  scheduled_snapshots = false
+
+[[vm]]
+  size = "shared-cpu-2x"
+  memory = "2GB"
