@@ -214,11 +214,10 @@ def test_book_files_served_by_id_and_output_dir_not_mounted(tmp_path, monkeypatc
     from fastapi.testclient import TestClient
     from beatbook import app as app_mod
     from beatbook.library import store
-    monkeypatch.setattr(app_mod, "OUTPUT_DIR", tmp_path)
     monkeypatch.setattr(store, "LIBRARY_PATH", tmp_path / "library.json", raising=False)
     monkeypatch.setattr(store, "OUTPUT_DIR", tmp_path, raising=False)
     rec = {"id": "abc12345", "stem": "parks_beat_book", "title": "Parks", "status": "ready"}
-    monkeypatch.setattr(store, "get_book", lambda bid: rec if bid == rec["id"] else None)
+    monkeypatch.setattr(store.DEFAULT, "get_book", lambda bid: rec if bid == rec["id"] else None)
     (tmp_path / "parks_beat_book.md").write_text("# Parks\n")
     (tmp_path / "parks_beat_book.manifest.json").write_text("{}")
 

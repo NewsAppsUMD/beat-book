@@ -69,7 +69,6 @@ MIN_FACTS_PER_BOOK = 2
 def isolate_output(out_dir: Path) -> None:
     books = out_dir / "books"
     (books / "sandboxes").mkdir(parents=True, exist_ok=True)
-    stages.SANDBOX_ROOT = books / "sandboxes"
     store.OUTPUT_DIR = books
     store.LIBRARY_PATH = books / "library.json"
 

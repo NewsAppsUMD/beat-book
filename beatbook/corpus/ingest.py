@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import html
+import io
 import ipaddress
 import json
 import logging
@@ -33,15 +34,19 @@ import os
 import re
 import socket
 import time
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional, Tuple
 import threading
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import anthropic
 import feedparser
+import httpcore
 import httpx
+
+from beatbook import demo
 
 from beatbook.providers.chat_provider import (
     ChatProvider,
@@ -64,13 +69,26 @@ logger = logging.getLogger(__name__)
 # ─────────────────────────────────────────────────────────────────────────────
 
 MAX_FILE_BYTES = 25 * 1024 * 1024            # 25 MB per file
-URL_FETCH_TIMEOUT = 15.0                     # seconds
+URL_FETCH_TIMEOUT = 15.0                     # seconds, for any one read
+URL_FETCH_DEADLINE = 60.0                    # seconds, for a whole response
+MAX_REDIRECTS = 5
 URL_USER_AGENT = "BeatBookBuilder/1.0 (+https://github.com/clayludwig/beat-book)"
 NORMALIZE_MODEL = "claude-haiku-4-5-20251001"
 # OCR settings for scanned PDFs (rendered via PyMuPDF, transcribed via Haiku vision).
 OCR_DPI = 150
 OCR_PAGES_PER_BATCH = 4   # images per Haiku vision call
 OCR_MAX_PAGES = 100        # cap for very large scanned PDFs
+OCR_MAX_PIXELS = 4000      # longest side of a rendered page
+
+
+def max_file_bytes() -> int:
+    return demo.limit("MAX_FILE_MB") * 1_048_576 if demo.enabled() else MAX_FILE_BYTES
+
+
+def ocr_max_pages() -> int:
+    return demo.limit("MAX_OCR_PAGES") if demo.enabled() else OCR_MAX_PAGES
+
+
 # Max tokens per LLM call. Sized to fit marker data for up to ~30 stories
 # per chunk.
 NORMALIZE_MAX_TOKENS = 4096
@@ -671,7 +689,9 @@ def _extract_pdf_local(raw: bytes) -> str:
 
 def _render_page_png(page) -> bytes:
     import fitz
-    mat = fitz.Matrix(OCR_DPI / 72, OCR_DPI / 72)
+    longest = max(page.rect.width, page.rect.height, 1)
+    scale = min(OCR_DPI / 72, OCR_MAX_PIXELS / longest)     # a page can claim to be any size
+    mat = fitz.Matrix(scale, scale)
     pix = page.get_pixmap(matrix=mat, alpha=False)
     return pix.tobytes("png")
 
@@ -692,8 +712,9 @@ def _ocr_pdf(raw: bytes, anthropic_key: str, source_label: str) -> str:
         doc.close()
         raise IngestError(f"{source_label}: PDF has no pages.")
 
-    truncated = n_pages > OCR_MAX_PAGES
-    page_indices = list(range(min(n_pages, OCR_MAX_PAGES)))
+    max_pages = ocr_max_pages()
+    truncated = n_pages > max_pages
+    page_indices = list(range(min(n_pages, max_pages)))
 
     page_pngs: list[bytes] = []
     for i in page_indices:
@@ -956,15 +977,33 @@ def _extract_json(raw: bytes) -> str:
     return _render_value(data)
 
 
+# Office and epub files are zip archives.
+_ZIP_EXTS = {".docx", ".doc", ".pptx", ".ppt", ".xlsx", ".epub"}
+MAX_UNZIPPED_BYTES = 300 * 1_048_576
+
+
+def _refuse_zip_bomb(filename: str, raw: bytes) -> None:
+    """Refuse a small archive that says it unpacks to an enormous one."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            size = sum(i.file_size for i in z.infolist())
+    except zipfile.BadZipFile:
+        return                      # its extractor reports what is wrong with it
+    if size > MAX_UNZIPPED_BYTES:
+        raise IngestError(f"{filename}: unpacks to {size / 1_048_576:,.0f} MB, which is too large.")
+
+
 def extract_text(filename: str, raw: bytes) -> str:
     """Stage 1. Dispatch on extension to produce clean text/markdown."""
-    if len(raw) > MAX_FILE_BYTES:
+    if len(raw) > max_file_bytes():
         raise IngestError(
             f"{filename}: file is {len(raw) / 1_048_576:.1f} MB; the limit is "
-            f"{MAX_FILE_BYTES / 1_048_576:.0f} MB."
+            f"{max_file_bytes() / 1_048_576:.0f} MB."
         )
 
     ext = _ext_of(filename)
+    if ext in _ZIP_EXTS:
+        _refuse_zip_bomb(filename, raw)
 
     _EXTRACTORS = {
         ".json":  lambda: _extract_json(raw),
@@ -1006,69 +1045,102 @@ def extract_text(filename: str, raw: bytes) -> str:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def _is_blocked_ip(host: str) -> bool:
-    """Resolve hostname; reject loopback / private / link-local / multicast."""
-    try:
-        # getaddrinfo returns all A/AAAA records — check every one.
-        infos = socket.getaddrinfo(host, None)
-    except socket.gaierror:
-        return True  # unresolvable → block
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")      # IPv4 addresses in IPv6 clothing
 
-    for info in infos:
-        ip_str = info[4][0]
-        try:
-            ip = ipaddress.ip_address(ip_str)
-        except ValueError:
-            continue
-        if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_multicast
-            or ip.is_reserved
-            or ip.is_unspecified
-        ):
-            return True
-    return False
+
+def _is_public(ip_str: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(ip_str.partition("%")[0])
+    except ValueError:
+        return False
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return ip.is_global and not ip.is_multicast and not ip.is_reserved and not (ip.version == 6 and ip in _NAT64)
+
+
+def _addresses(host: str) -> list[str]:
+    try:
+        return list(dict.fromkeys(info[4][0] for info in socket.getaddrinfo(host, None)))
+    except (socket.gaierror, UnicodeError):
+        return []
+
+
+def _is_blocked_ip(host: str) -> bool:
+    """Whether any address of this host is not on the public internet
+    (loopback, private, link-local...), or it has none."""
+    found = _addresses(host)
+    return not found or not all(_is_public(ip) for ip in found)
+
+
+class _PublicOnly(httpcore.SyncBackend):
+    """Connects only to public addresses, and to the very address it checked:
+    a name can resolve differently a moment after ``_is_blocked_ip`` looked."""
+
+    def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        found = _addresses(host)
+        if not found or not all(_is_public(ip) for ip in found):
+            raise httpcore.ConnectError("resolves to a private or unreachable address")
+        for i, ip in enumerate(found):
+            try:
+                return super().connect_tcp(ip, port, timeout, local_address, socket_options)
+            except (httpcore.ConnectError, httpcore.ConnectTimeout):
+                if i == len(found) - 1:
+                    raise
+
+
+def _web_client() -> httpx.Client:
+    # Through a proxy, the proxy would choose the address, so the demo uses none.
+    client = httpx.Client(timeout=URL_FETCH_TIMEOUT, follow_redirects=False, trust_env=not demo.enabled(),
+                          headers={"User-Agent": URL_USER_AGENT, "Accept": "*/*"})
+    if isinstance(client._transport, httpx.HTTPTransport):
+        client._transport._pool._network_backend = _PublicOnly()
+    return client
+
+
+def http_get(url: str, is_blocked: Callable[[str], bool]) -> Tuple[str, bytes, str]:
+    """GET one page. Returns (final_url, body, content_type).
+
+    Follows redirects itself, so each hop's address is checked, and stops
+    reading at the size limit or the deadline. Raises IngestError, or httpx's
+    own errors for a failed connection."""
+    current = url
+    most = max_file_bytes()
+    with _web_client() as client:
+        for _ in range(MAX_REDIRECTS + 1):
+            parsed = urlparse(current)
+            if parsed.scheme not in ("http", "https") or not parsed.hostname:
+                raise IngestError(f"{current}: only http and https URLs can be fetched.")
+            if is_blocked(parsed.hostname):
+                raise IngestError(f"{current}: resolves to a private or unreachable address.")
+            deadline = time.monotonic() + URL_FETCH_DEADLINE
+            with client.stream("GET", current) as resp:
+                if resp.is_redirect and resp.headers.get("location"):
+                    current = urljoin(current, resp.headers["location"])
+                    continue
+                if resp.status_code >= 400:
+                    raise IngestError(f"{current}: server returned HTTP {resp.status_code}.")
+                body = bytearray()
+                for chunk in resp.iter_bytes():
+                    body += chunk
+                    if len(body) > most:
+                        raise IngestError(f"{current}: page is larger than the size limit "
+                                          f"({most / 1_048_576:.0f} MB).")
+                    if time.monotonic() > deadline:
+                        raise IngestError(f"{current}: took too long to download.")
+                return current, bytes(body), (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+    raise IngestError(f"{url}: too many redirects.")
 
 
 def fetch_url(url: str) -> Tuple[str, bytes]:
-    """Fetch a URL, return (suggested_filename, raw_bytes).
-
-    Refuses non-http(s) schemes and private/loopback addresses.
-    Honors MAX_FILE_BYTES.
-    """
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https"):
-        raise IngestError(f"{url}: only http and https URLs are accepted.")
-    if not parsed.hostname:
-        raise IngestError(f"{url}: URL is missing a hostname.")
-    if _is_blocked_ip(parsed.hostname):
-        raise IngestError(f"{url}: URL resolves to a private or unreachable address.")
-
-    headers = {"User-Agent": URL_USER_AGENT, "Accept": "*/*"}
+    """Fetch a URL, return (suggested_filename, raw_bytes). See ``http_get``
+    for what it refuses."""
     try:
-        with httpx.Client(
-            timeout=URL_FETCH_TIMEOUT,
-            follow_redirects=True,
-            headers=headers,
-        ) as client:
-            resp = client.get(url)
+        final_url, body, content_type = http_get(url, _is_blocked_ip)
     except httpx.HTTPError as e:
         raise IngestError(f"{url}: fetch failed — {type(e).__name__}: {e}") from e
-
-    if resp.status_code >= 400:
-        raise IngestError(f"{url}: server returned HTTP {resp.status_code}.")
-
-    body = resp.content
-    if len(body) > MAX_FILE_BYTES:
-        raise IngestError(
-            f"{url}: response is {len(body) / 1_048_576:.1f} MB; the limit is "
-            f"{MAX_FILE_BYTES / 1_048_576:.0f} MB."
-        )
+    parsed = urlparse(final_url)
 
     # Decide a filename for extension dispatch.
-    content_type = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
     type_to_ext = {
         "text/html": ".html",
         "application/xhtml+xml": ".html",

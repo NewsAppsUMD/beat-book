@@ -24,8 +24,6 @@ from typing import Dict, List, Optional, Tuple
 
 from beatbook.corpus.pipeline import PipelineResult
 
-OUTPUT_DIR = Path("output")
-
 # The one topic a book gets when its manifest has no topic assignments.
 LEGACY_TOPIC = "All stories"
 # Where stories the manifest assigns to no topic are collected.
@@ -83,12 +81,12 @@ def _story_topics(broad: Dict[str, List[int]], n: int) -> List[List[str]]:
     return story_topics
 
 
-def load_corpus(book: dict, output_dir: Optional[Path] = None) -> Tuple[PipelineResult, Optional[str]]:
+def load_corpus(book: dict, output_dir: Path) -> Tuple[PipelineResult, Optional[str]]:
     """The book's stories and topics as a ``PipelineResult``, plus the name of
     the embedding model its citations were built with (None if unrecorded).
 
     Raises ``CorpusError`` when the sources file is missing or unusable."""
-    out = Path(output_dir) if output_dir is not None else OUTPUT_DIR
+    out = Path(output_dir)
     stem = book.get("stem") or ""
     sources = _read_json(out / f"{stem}_sources.json")
     if not isinstance(sources, list) or not sources:

@@ -1,0 +1,8 @@
+# Only what the server runs goes in the image: never .env, books or stories.
+*
+!app.py
+!requirements.txt
+!beatbook
+!static
+**/__pycache__
+**/.DS_Store

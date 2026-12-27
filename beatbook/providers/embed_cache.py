@@ -27,12 +27,28 @@ from typing import Any, Dict, List
 
 import numpy as np
 
-CACHE_DIR = Path(".cache") / "embeddings"
+from beatbook.paths import data_dir
+
+CACHE_DIR = data_dir() / ".cache" / "embeddings"
 _LOOKUP_CHUNK = 500     # keys per SELECT, under SQLite's variable limit
 
 
 def cache_enabled() -> bool:
     return os.environ.get("EMBED_CACHE", "on").strip().lower() not in ("0", "off", "false", "no")
+
+
+def trim(max_bytes: int = 500 * 1_048_576) -> None:
+    """Empty any cache file that has outgrown ``max_bytes``, for a server with
+    a small disk. The vectors are made again when next needed."""
+    for path in CACHE_DIR.glob("*.sqlite") if CACHE_DIR.is_dir() else ():
+        if path.stat().st_size > max_bytes:
+            db = sqlite3.connect(path, timeout=30)
+            try:
+                db.execute("DELETE FROM vectors")
+                db.commit()
+                db.execute("VACUUM")
+            finally:
+                db.close()
 
 
 class CachingEmbedClient:

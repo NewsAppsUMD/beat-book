@@ -1,5 +1,12 @@
 # Beat Book Builder — Changelog
 
+## Session: December 26, 2026 — A hosted demo
+
+- `DEMO_MODE=1` lets the app be opened to people with an invite code. Each browser gets its own workspace, deleted after 7 days without a visit, and each visitor's own Anthropic key pays for Claude. The host pays for embeddings, up to a daily cap. See [hosting.md](hosting.md). Without `DEMO_MODE` the app works as before.
+- **The store is now a `Workspace`.** Routes and jobs are handed the one they may use. The local library is the default workspace, still in `output/`. `DATA_DIR` moves `output/` and `.cache/`.
+- **Safer web fetching, for every install.** A pasted URL that redirected to a private address was followed; each hop is now checked, and the address checked is the one connected to. Downloads stop at the size limit instead of being measured afterward. Office and epub files that unpack to more than 300 MB are refused.
+- **Jina embeddings** (`EMBED_PROVIDER=jina`), and `evals/embedding_check.py` to compare providers on an existing book. The comparison has not been run on real Jina vectors.
+
 ## Session: December 26, 2026 — Long documents kept whole at ingest (issue 20)
 
 - Issue 20 reported that nine GAO reports were "too many". There is no limit on the number of files. The problem was length: a file over 100,000 characters was read in overlapping windows, built for files of many short stories, so one long report was cut off at the window's end or broken into fragments.

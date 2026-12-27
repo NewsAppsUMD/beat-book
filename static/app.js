@@ -68,7 +68,9 @@
   let working = false;                // client-bound phases only (ingest/process)
   let pollTimer = null;
   let elapsedTimer = null, elapsedStart = null;
-  const MAX_FILE_BYTES = 25 * 1024 * 1024;
+  const MB = 1024 * 1024;
+  let maxFileMb = 25;                 // a hosted demo takes less (see demo.js)
+  let demoLimits = null;
   let embedConfig = null;  // fetched from /api/embed-config
   let updateTargetBookId = null;      // book the upload wizard is adding stories to
   const updateFailures = new Map();   // id → why an update didn't go through
@@ -485,6 +487,9 @@
           if (drive && msg.status === "updating") { setGenerating("Updating your beat book", "Reading the book and its stories…"); setStage("review"); }
           if (msg.status === "ready" && updateFailures.has(id)) onUpdateFailed(id);
           break;
+        case "queue_position":
+          if (drive) setGenerating("Waiting in line", `${plural(msg.ahead, "book is", "books are")} ahead of yours. You can close this page; your book will be in the library.`);
+          break;
         case "update_started":
           if (drive) { setGenerating("Updating your beat book", describeUpdateStart(msg)); setStage(msg.kind === "research" ? "research" : "review"); setShimmerIndeterminate(); }
           break;
@@ -728,7 +733,8 @@
 
   // The upload and preview screens double as "add stories to an existing book".
   const uploadTitleEl = $("upload-title"), uploadSubtitleEl = $("upload-subtitle");
-  const UPLOAD_TITLE = uploadTitleEl.textContent, UPLOAD_SUBTITLE = uploadSubtitleEl.textContent;
+  const UPLOAD_TITLE = uploadTitleEl.textContent;
+  let UPLOAD_SUBTITLE = uploadSubtitleEl.textContent;
   const RUN_BTN_TEXT = previewRunBtn.textContent;
 
   function applyUpdateMode() {
@@ -861,7 +867,7 @@
 
   function addFiles(files) {
     for (const f of files) {
-      if (f.size > MAX_FILE_BYTES) { alert(`${f.name} is larger than 25 MB. Please split or compress it before uploading.`); continue; }
+      if (f.size > maxFileMb * MB) { alert(`${f.name} is larger than ${maxFileMb} MB. Please split or compress it before uploading.`); continue; }
       if (!selectedFiles.find(x => x.name === f.name && x.size === f.size)) selectedFiles.push(f);
     }
     renderFileList();
@@ -890,6 +896,14 @@
   uploadBtn.addEventListener("click", async () => {
     const urls = urlInput.value.split("\n").map(l => l.trim()).filter(Boolean);
     if (selectedFiles.length === 0 && urls.length === 0) return;
+    if (demoLimits) {
+      const mb = selectedFiles.reduce((sum, f) => sum + f.size, 0) / MB;
+      const { max_files: files, max_upload_mb: total, max_urls: links } = demoLimits;
+      const problem = selectedFiles.length > files ? `This demo takes up to ${files} files at a time.`
+        : mb > total ? `This demo takes up to ${total} MB at a time. These files come to ${mb.toFixed(1)} MB.`
+        : urls.length > links ? `This demo takes up to ${links} links at a time.` : "";
+      if (problem) { alert(problem); return; }
+    }
 
     setWorking(true);
     uploadBtn.disabled = true;
@@ -1062,10 +1076,11 @@
   // ═══════════════════════════════════════════════════════════════════════
   // WIZARD: pipeline (/process)
   // ═══════════════════════════════════════════════════════════════════════
-  const STEP_LABELS = { embedding: "Generating embeddings", reducing: "Reducing dimensions", clustering: "Clustering stories", labeling: "Labeling topics" };
+  const STEP_LABELS = { waiting: "Waiting for your turn", embedding: "Generating embeddings", reducing: "Reducing dimensions", clustering: "Clustering stories", labeling: "Labeling topics" };
   const STEP_WEIGHTS = { embedding: 0.30, reducing: 0.10, clustering: 0.10, labeling: 0.50 };
   const STEP_ORDER = ["embedding", "reducing", "clustering", "labeling"];
   function calcOverall(step, fraction) {
+    if (!STEP_ORDER.includes(step)) return 0;
     let total = 0;
     for (const s of STEP_ORDER) { if (s === step) { total += STEP_WEIGHTS[s] * fraction; break; } total += STEP_WEIGHTS[s]; }
     return Math.min(total, 1);
@@ -1188,12 +1203,15 @@
       plan = await r.json();
     } catch (e) { box.hidden = true; return; }
     const hosts = plan.full_text_leaves_machine_to || [];
+    const here = plan.hosted ? "This demo's server" : "This machine";
     $("egress-plan-summary").textContent = hosts.length
       ? `Where your material goes: story text is sent to ${hosts.join(", ")}`
       : "Where your material goes: story text stays on this machine";
-    $("egress-plan-lede").textContent = "Each step below uses the providers set in the server's .env file. The upload steps have already run.";
+    $("egress-plan-lede").textContent = plan.hosted
+      ? "This demo runs on a server, which keeps your stories and books until they are deleted. The upload steps have already run."
+      : "Each step below uses the providers set in the server's .env file. The upload steps have already run.";
     const rows = (plan.rows || []).map(r => {
-      const where = r.to && r.to.local ? '<span class="mf-local">This machine</span>' : escapeHtml(`${r.to.service} · ${r.to.host}`);
+      const where = r.to && r.to.local ? `<span class="mf-local">${here}</span>` : escapeHtml(`${r.to.service} · ${r.to.host}`);
       const done = r.phase === "ingest" || r.phase === "analyze";
       return `<tr class="${done ? "egress-phase-done" : ""}"><td>${escapeHtml(r.stage)}${done ? " (done)" : ""}</td><td>${escapeHtml(r.sends)}</td><td>${where}</td></tr>`;
     }).join("");
@@ -1373,6 +1391,14 @@
       selector.hidden = false;
     }
   }).catch(() => {});
+
+  window.BeatBookDemo.ready.then(c => {
+    if (!c.demo) return;
+    demoLimits = c.limits;
+    maxFileMb = c.limits.max_file_mb;
+    UPLOAD_SUBTITLE = UPLOAD_SUBTITLE.replace("25 MB", `${maxFileMb} MB`);
+    applyUpdateMode();
+  });
 
   showView("library");
   fetchBooks().then(() => {

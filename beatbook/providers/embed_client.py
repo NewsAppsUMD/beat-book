@@ -1,13 +1,14 @@
 """
 embed_client.py
 ---------------
-Thin abstraction over embedding providers (OpenAI, Ollama).
+Thin abstraction over embedding providers (OpenAI, Jina, Ollama).
 """
 
 from __future__ import annotations
 
 import os
-from typing import List, Protocol
+import time
+from typing import Callable, List, Optional, Protocol
 
 import httpx
 from openai import OpenAI
@@ -64,6 +65,59 @@ class OpenAIEmbedClient:
         return [item.embedding for item in sorted(resp.data, key=lambda x: x.index)]
 
 
+DEFAULT_JINA_EMBED_MODEL = "jina-embeddings-v5-text-small"
+
+
+class JinaEmbedClient:
+    """https://api.jina.ai/openapi.json. The default task, text-matching, is
+    the one for comparing sentences with passages, and is sent by name so a
+    change of default can't make cached vectors incomparable with new ones."""
+    batch_size = 128
+    max_parallel = 2                 # free keys have a low tokens-per-minute limit
+    dimensions = 1024
+    URL = "https://api.jina.ai/v1/embeddings"
+    WAITS = (5, 15, 30, 60, 60)      # seconds after each rate-limited try
+
+    def __init__(self, api_key: str, model: str = DEFAULT_JINA_EMBED_MODEL):
+        self._api_key = api_key
+        self.model_name = model
+
+    def embed(self, texts: List[str]) -> List[List[float]]:
+        if not texts:
+            return []
+        body = {"model": self.model_name, "task": "text-matching", "dimensions": self.dimensions,
+                "truncate": True, "input": [t if t.strip() else " " for t in texts]}
+        for wait in (*self.WAITS, None):
+            resp = httpx.post(self.URL, json=body, timeout=120.0,
+                              headers={"Authorization": f"Bearer {self._api_key}"})
+            if resp.status_code != 429 or wait is None:
+                break
+            print(f"[embed.jina] rate limited; waiting {wait}s", flush=True)
+            time.sleep(wait)
+        if resp.status_code >= 400:
+            try:
+                detail = str(resp.json().get("detail") or "")
+            except (ValueError, AttributeError):
+                detail = ""
+            raise RuntimeError(f"Jina embeddings failed (HTTP {resp.status_code}). {detail}".strip())
+        return [item["embedding"] for item in sorted(resp.json()["data"], key=lambda d: d["index"])]
+
+
+class MeteredEmbedClient:
+    """Reports about how many tokens each request sends (4 characters to a
+    token). It sits inside the cache, so cached texts cost nothing."""
+
+    def __init__(self, inner: EmbedClient, on_tokens: Callable[[int], None]):
+        self._inner, self._on_tokens = inner, on_tokens
+        self.model_name, self.dimensions = inner.model_name, inner.dimensions
+        self.batch_size, self.max_parallel = inner.batch_size, inner.max_parallel
+
+    def embed(self, texts: List[str]) -> List[List[float]]:
+        vectors = self._inner.embed(texts)
+        self._on_tokens(sum(len(t) for t in texts) // 4 + 1)
+        return vectors
+
+
 class OllamaEmbedClient:
     # Local, usually CPU-bound (no GPU in a Codespace) — small batches keep
     # each call short so progress/heartbeats keep flowing.
@@ -118,6 +172,10 @@ def get_embed_provider() -> str:
     return os.environ.get("EMBED_PROVIDER", "openai").lower()
 
 
+def jina_embed_model() -> str:
+    return (os.environ.get("JINA_EMBED_MODEL") or "").strip() or DEFAULT_JINA_EMBED_MODEL
+
+
 def get_ollama_host() -> str:
     return os.environ.get("OLLAMA_HOST", "http://localhost:11434")
 
@@ -138,10 +196,13 @@ def list_ollama_models(host: str | None = None) -> list[dict]:
     return embed_models
 
 
-def get_embed_client(model_override: str | None = None) -> EmbedClient:
+def get_embed_client(model_override: str | None = None,
+                     on_tokens: Optional[Callable[[int], None]] = None) -> EmbedClient:
     """The configured embedding client, behind the disk cache in
-    embed_cache.py unless EMBED_CACHE=off."""
+    embed_cache.py unless EMBED_CACHE=off. ``on_tokens`` is told what is sent."""
     client = _make_embed_client(model_override)
+    if on_tokens is not None:
+        client = MeteredEmbedClient(client, on_tokens)
     from beatbook.providers.embed_cache import CachingEmbedClient, cache_enabled
     return CachingEmbedClient(client) if cache_enabled() else client
 
@@ -149,10 +210,10 @@ def get_embed_client(model_override: str | None = None) -> EmbedClient:
 def _ollama_model_name(name: str | None) -> str | None:
     """The name Ollama knows a model by. A build record stores a client's
     `model_name`, which for Ollama is "ollama/<model>"; asking Ollama for
-    that is a 404. A book built on OpenAI embeddings names a model Ollama
-    doesn't have, so the configured model is used instead."""
+    that is a 404. A book built on OpenAI or Jina embeddings names a model
+    Ollama doesn't have, so the configured model is used instead."""
     name = (name or "").strip().removeprefix("ollama/")
-    return None if not name or name in OPENAI_KNOWN_DIMS else name
+    return None if not name or name in OPENAI_KNOWN_DIMS or name.startswith("jina-embeddings-") else name
 
 
 def _make_embed_client(model_override: str | None = None) -> EmbedClient:
@@ -161,6 +222,11 @@ def _make_embed_client(model_override: str | None = None) -> EmbedClient:
         host = get_ollama_host()
         model = _ollama_model_name(model_override) or os.environ.get("OLLAMA_EMBED_MODEL", DEFAULT_OLLAMA_EMBED_MODEL)
         return OllamaEmbedClient(host=host, model=model)  # api_key read from OLLAMA_EMBED_API_KEY
+    elif provider == "jina":
+        api_key = os.environ.get("JINA_API_KEY", "").strip()
+        if not api_key:
+            raise RuntimeError("JINA_API_KEY is required when EMBED_PROVIDER=jina.")
+        return JinaEmbedClient(api_key=api_key, model=jina_embed_model())
     else:
         api_key = os.environ.get("OPENAI_API_KEY", "")
         if not api_key:
