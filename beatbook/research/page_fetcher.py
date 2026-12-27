@@ -30,25 +30,20 @@ import re
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional, Set
-from urllib.parse import urljoin, urldefrag, urlparse
-
-import httpx
+from urllib.parse import urldefrag, urlparse
 
 from beatbook.paths import data_dir
 from beatbook.corpus.ingest import (
-    MAX_FILE_BYTES,
-    URL_FETCH_TIMEOUT,
-    URL_USER_AGENT,
     IngestError,
     _firecrawl_available,
     _is_blocked_ip,
     _scrape_url_firecrawl,
+    http_get,
     extract_text,
 )
 
 CACHE_DIR = data_dir() / ".cache" / "web_pages"
 CACHE_TTL_SECONDS = 7 * 24 * 3600
-MAX_REDIRECTS = 5
 # What the model is shown per page: ~15k tokens, matching the old server
 # tool's max_content_tokens. The full cleaned text (up to MAX_KEPT_CHARS) is
 # kept for claim checking.
@@ -93,6 +88,13 @@ def _cache_put(url: str, data: Dict[str, Any]) -> None:
         pass
 
 
+def trim_cache() -> None:
+    """Delete saved pages too old to be used again."""
+    for path in CACHE_DIR.glob("*.json") if CACHE_DIR.is_dir() else ():
+        if time.time() - path.stat().st_mtime > CACHE_TTL_SECONDS:
+            path.unlink(missing_ok=True)
+
+
 def _title_of(text: str, raw_html: bytes) -> str:
     m = re.search(rb"<title[^>]*>(.*?)</title>", raw_html or b"", re.I | re.S)
     if m:
@@ -104,28 +106,8 @@ def _title_of(text: str, raw_html: bytes) -> str:
 
 
 def _http_get(url: str) -> tuple[str, bytes, str]:
-    """GET with manual redirects, re-checking each hop's address. Returns
-    (final_url, body, content_type)."""
-    current = url
-    with httpx.Client(timeout=URL_FETCH_TIMEOUT, follow_redirects=False,
-                      headers={"User-Agent": URL_USER_AGENT, "Accept": "*/*"}) as client:
-        for _ in range(MAX_REDIRECTS + 1):
-            parsed = urlparse(current)
-            if parsed.scheme not in ("http", "https") or not parsed.hostname:
-                raise IngestError(f"{current}: only http and https URLs can be fetched.")
-            if _is_blocked_ip(parsed.hostname):
-                raise IngestError(f"{current}: resolves to a private or unreachable address.")
-            resp = client.get(current)
-            if resp.is_redirect and resp.headers.get("location"):
-                current = urljoin(current, resp.headers["location"])
-                continue
-            if resp.status_code >= 400:
-                raise IngestError(f"{current}: server returned HTTP {resp.status_code}.")
-            body = resp.content
-            if len(body) > MAX_FILE_BYTES:
-                raise IngestError(f"{current}: page is larger than the size limit.")
-            return current, body, (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
-    raise IngestError(f"{url}: too many redirects.")
+    """(final_url, body, content_type). See ingest.http_get for what it refuses."""
+    return http_get(url, _is_blocked_ip)
 
 
 _TYPE_EXT = {"text/html": ".html", "application/xhtml+xml": ".html", "text/plain": ".txt",

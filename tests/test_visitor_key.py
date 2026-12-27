@@ -6,7 +6,7 @@ import os
 
 import pytest
 
-from helpers import HashEmbed, LocalWriter, four_story_result, isolate
+from helpers import HashEmbed, LocalWriter, enter_demo, four_story_result, isolate
 
 KEY = "sk-ant-" + "test0key" * 4
 
@@ -24,11 +24,11 @@ def client(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def demo_client(client, monkeypatch):
-    # Past the gate, which test_demo.py covers: only the key is in question here.
-    from beatbook import demo
-    monkeypatch.setattr(demo, "enabled", lambda: True)
-    return client
+def demo_client(client, tmp_path, monkeypatch):
+    _, app_module = client
+    http, ws = enter_demo(tmp_path, monkeypatch)()
+    app_module.sessions["k1"].workspace = ws
+    return http, app_module
 
 
 def test_locally_the_servers_key_is_used_and_a_header_is_ignored(client, monkeypatch):

@@ -66,7 +66,7 @@ def fake_http(monkeypatch, routes):
         status, headers, body = routes[str(request.url)]
         return httpx.Response(status, headers=headers, content=body)
     real = httpx.Client
-    monkeypatch.setattr(pf.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    monkeypatch.setattr(httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
     monkeypatch.setattr(pf, "_is_blocked_ip", lambda host: host.startswith("10.") or host == "internal")
     monkeypatch.setattr(pf, "_firecrawl_available", lambda: False)
     return calls
@@ -97,6 +97,35 @@ def isolate(tmp_path, monkeypatch):
         await on_beat_book("draft.md", PARKS_DRAFT)
     monkeypatch.setattr(stages, "run_agent", replay)
     return store
+
+
+INVITE = "press-pass"
+
+
+def enter_demo(tmp_path, monkeypatch):
+    """The app as a hosted demo, and a function that lets one more browser in.
+    It returns that browser's client and its workspace."""
+    from fastapi.testclient import TestClient
+    from beatbook import app as app_module
+    from beatbook import demo
+    from beatbook.library import store
+    isolate(tmp_path / "default", monkeypatch)
+    (tmp_path / "default").mkdir(exist_ok=True)
+    monkeypatch.setenv("DEMO_MODE", "1")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("INVITE_CODES", f"other, {INVITE}")
+    monkeypatch.delenv("SESSION_SECRET", raising=False)
+    for name in ("book_jobs", "ingest_jobs"):
+        monkeypatch.setattr(app_module, name, {})
+    monkeypatch.setattr(app_module, "job_queue", None)
+    monkeypatch.setattr(store, "_WORKSPACES", {})
+    monkeypatch.setattr(demo, "_wrong_codes", {})
+
+    def browser():
+        client = TestClient(app_module.app, headers={"X-Beatbook": "1"})
+        assert client.post("/api/enter", json={"code": INVITE}).status_code == 200
+        return client, store.workspace(client.cookies[demo.COOKIE].partition(".")[0])
+    return browser
 
 
 def built_book(tmp_path, monkeypatch):

@@ -23,6 +23,7 @@ from a worker thread.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import traceback
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, List, Optional
@@ -38,10 +39,11 @@ from beatbook.jobs.update_job import run_update
 # noisy on replay). The buffer is capped so a long run can't grow unbounded; the
 # terminal event is also kept in ``final_event`` so a late joiner always learns
 # the outcome even if buffer trimming ever reached it.
-_NO_BUFFER_TYPES = {"heartbeat"}
+_NO_BUFFER_TYPES = {"heartbeat", "queue_position"}
 
 
 _MAX_BUFFER = 4000
+_job_order = itertools.count()
 
 
 @dataclass
@@ -62,6 +64,7 @@ class BookJob:
     kind: str = "build"
     new_stories: Optional[List[dict]] = None
     status: str = "queued"
+    order: int = field(default_factory=lambda: next(_job_order))
     events: List[dict] = field(default_factory=list)
     subscribers: set = field(default_factory=set)        # set[asyncio.Queue]
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -94,6 +97,17 @@ def make_emit(job: BookJob) -> Callable[[dict], Awaitable[None]]:
     return emit
 
 
+def jobs_ahead(book_jobs: dict, job: BookJob) -> int:
+    """How many books will be worked on, or finished, before this one starts."""
+    return sum(j.order < job.order and not j.done.is_set() for j in book_jobs.values())
+
+
+async def _tell_the_queue(book_jobs: dict) -> None:
+    for j in list(book_jobs.values()):
+        if not j.done.is_set() and j.subscribers and (ahead := jobs_ahead(book_jobs, j)):
+            await make_emit(j)({"type": "queue_position", "ahead": ahead})
+
+
 async def generation_worker(job_queue: asyncio.Queue, book_jobs: dict) -> None:
     """Single consumer: process one book at a time, forever. One worker makes
     'one generation at a time' structural — no extra mutex needed."""
@@ -104,6 +118,7 @@ async def generation_worker(job_queue: asyncio.Queue, book_jobs: dict) -> None:
             job = book_jobs.get(book_id)
             if job is None:
                 continue
+            await _tell_the_queue(book_jobs)
             emit = make_emit(job)
             updating = job.kind != "build"
             job.status = "updating" if updating else "generating"

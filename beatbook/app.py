@@ -23,8 +23,10 @@ import os
 import queue
 import re
 import shutil
+import traceback
 import uuid
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -122,13 +124,15 @@ from beatbook.providers.embed_client import (
     get_embed_provider,
     list_ollama_models,
 )
+from beatbook.providers import embed_cache
 from beatbook.providers.chat_provider import ChatProvider, get_chat_provider
+from beatbook.research import page_fetcher
 from beatbook import demo
 from beatbook.jobs.egress import egress_summary
 from beatbook.writing import custom_instructions
 from beatbook.library import source_groups
 from beatbook.library import store
-from beatbook.jobs.worker import BookJob, generation_worker
+from beatbook.jobs.worker import BookJob, generation_worker, jobs_ahead
 from beatbook.jobs.update_job import UPDATE_KINDS
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -166,28 +170,78 @@ def current_workspace(conn: HTTPConnection) -> store.Workspace:
     return getattr(conn.state, "workspace", None) or store.DEFAULT
 
 
+def _working(ws: store.Workspace) -> bool:
+    """Whether a book in this library is waiting or being worked on."""
+    return any(j.workspace is ws and not j.done.is_set() for j in book_jobs.values())
+
+
+def _check_room_for_a_job(ws: store.Workspace) -> None:
+    demo.check(not _working(ws), "One of your books is still being worked on. Wait for it to finish.")
+    demo.check(sum(not j.done.is_set() for j in book_jobs.values()) < demo.limit("MAX_QUEUE"),
+               "The demo is busy: too many books are waiting. Try again in a while.")
+
+
+def _forget_workspace(ws: store.Workspace) -> None:
+    """Delete a visitor's library and everything held in memory for it."""
+    for table in (book_jobs, sessions, ingest_jobs):
+        for key in [k for k, v in table.items() if v.workspace is ws]:
+            table.pop(key)
+    store.delete_workspace(ws.id)
+
+
+async def _sweep_forever() -> None:
+    """Hourly: delete workspaces nobody has used for a while, and trim the caches."""
+    while True:
+        try:
+            gone = [ws for ws in demo.expired_workspaces() if not _working(ws)]
+            for ws in gone:
+                _forget_workspace(ws)
+            if gone:
+                print(f"[demo] deleted {len(gone)} expired workspace(s)", flush=True)
+            await asyncio.to_thread(embed_cache.trim)
+            await asyncio.to_thread(page_fetcher.trim_cache)
+        except Exception:
+            traceback.print_exc()
+        await asyncio.sleep(3600)
+
+
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
     global job_queue, _worker_task
     demo.configure()
+    if demo.enabled():
+        # Model calls wait in threads. The default pool, sized to the machine's
+        # few cores, would let one visitor's upload hold up everyone's work.
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=32))
     _open_library(store.DEFAULT)
     for ws in store.all_workspaces():
         _open_library(ws)
     log_model_settings()
     job_queue = asyncio.Queue()
     _worker_task = asyncio.create_task(generation_worker(job_queue, book_jobs))
+    sweeper = asyncio.create_task(_sweep_forever()) if demo.enabled() else None
     print("[startup] generation worker started (single process — do not use "
           "--reload/--workers)", flush=True)
     try:
         yield
     finally:
-        if _worker_task:
-            _worker_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await _worker_task
+        for task in (_worker_task, sweeper):
+            if task:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
 
 
 app = FastAPI(title="Beat Book Builder", lifespan=lifespan)
+
+
+app.add_middleware(demo.Gate)
+app.include_router(demo.router)
+
+
+@app.exception_handler(demo.LimitReached)
+async def limit_reached(_request, exc: demo.LimitReached):
+    return JSONResponse({"error": str(exc), "code": "limit"}, status_code=429)
 
 
 @app.exception_handler(demo.KeyRequired)
@@ -459,6 +513,10 @@ async def ingest_start(
             {"error": "No files or URLs provided."}, status_code=400
         )
 
+    demo.check_upload(len(files), len(url_list))
+    demo.check(not any(j.workspace is ws and not j.done for j in ingest_jobs.values()),
+               "Your last upload is still being read. Wait for it to finish.")
+
     buffered_files: List[tuple[str, bytes]] = []
     for f in files:
         raw = await f.read()
@@ -500,6 +558,11 @@ async def ingest_stream(job_id: str, ws: store.Workspace = Depends(current_works
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
 
+# The demo's analyses: whose are waiting or running, and the turn they take.
+_analyzing: set = set()
+_analysis_turn = asyncio.Lock()
+
+
 @app.post("/process")
 async def process(body: ProcessRequest, ws: store.Workspace = Depends(current_workspace),
                   anthropic_key: str = Depends(demo.anthropic_key)):
@@ -512,6 +575,9 @@ async def process(body: ProcessRequest, ws: store.Workspace = Depends(current_wo
     ]
     if not stories:
         return JSONResponse({"error": "No stories provided."}, status_code=400)
+
+    demo.check_stories(stories)
+    demo.check(ws.id not in _analyzing, "Your last set of stories is still being analyzed. Wait for it to finish.")
 
     try:
         embed_clt = get_embed_client(model_override=body.embed_model)
@@ -529,9 +595,29 @@ async def process(body: ProcessRequest, ws: store.Workspace = Depends(current_wo
 
     async def event_stream():
         loop = asyncio.get_event_loop()
+        if demo.enabled():
+            # Clustering keeps the processor busy, so visitors take turns.
+            _analyzing.add(ws.id)
+            try:
+                while _analysis_turn.locked():
+                    yield f"data: {json.dumps({'type': 'progress', 'step': 'waiting', 'fraction': 0, 'detail': 'Another visitor is ahead of you'})}\n\n"
+                    with contextlib.suppress(asyncio.TimeoutError):
+                        await asyncio.wait_for(_analysis_turn.acquire(), timeout=5)
+                        break
+                else:
+                    await _analysis_turn.acquire()
+            except BaseException:
+                _analyzing.discard(ws.id)
+                raise
         future = loop.run_in_executor(
             None, run_pipeline, stories, embed_clt, chat_pvd, on_progress
         )
+        if demo.enabled():
+            # When the work ends, not when the browser goes away.
+            def _done(_future):
+                _analyzing.discard(ws.id)
+                _analysis_turn.release()
+            future.add_done_callback(_done)
 
         last_sent = loop.time()
         while not future.done():
@@ -1055,6 +1141,10 @@ async def create_book_endpoint(body: CreateBookRequest, ws: store.Workspace = De
         desired = desired[:-3]
     provisional_title = (body.title or "").strip() or _prettify_stem(desired)
 
+    _check_room_for_a_job(ws)
+    demo.check(sum(b.get("status") != "failed" for b in ws.list_books()) < demo.limit("MAX_BOOKS"),
+               f"This demo keeps up to {demo.limit('MAX_BOOKS')} books. Delete one to make another.")
+
     rec = ws.create_book(
         title=provisional_title,
         desired_stem=desired,
@@ -1109,6 +1199,10 @@ async def update_book_endpoint(book_id: str, body: UpdateBookRequest,
             {"error": "This beat book's stories weren't saved, so it can't be updated. Build it again to update it."},
             status_code=409)
 
+    _check_room_for_a_job(ws)
+    if body.kind == "stories":
+        demo.check_stories(stories, already=int(rec.get("num_stories") or 0))
+
     ws.update_book(book_id, status="updating", update_error="")
     job = BookJob(book_id=book_id, workspace=ws, anthropic_key=anthropic_key,
                   kind=body.kind, new_stories=stories if body.kind == "stories" else None,
@@ -1134,6 +1228,19 @@ async def patch_book_endpoint(book_id: str, body: PatchBookRequest, ws: store.Wo
         except store.FolderError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
     return JSONResponse(ws.get_book(book_id))
+
+
+@app.delete("/api/workspace")
+async def delete_workspace_endpoint(ws: store.Workspace = Depends(current_workspace)):
+    """The demo's "delete my books now". There is nothing like it locally."""
+    if not demo.enabled() or ws is store.DEFAULT:
+        return JSONResponse({"error": "Not found."}, status_code=404)
+    if _working(ws) or ws.id in _analyzing:
+        return JSONResponse({"error": "Something is still being worked on. Wait for it to finish."}, status_code=409)
+    _forget_workspace(ws)
+    response = JSONResponse({"ok": True})
+    response.delete_cookie(demo.COOKIE)
+    return response
 
 
 # ── Folders ──────────────────────────────────────────────────────────────────
@@ -1213,6 +1320,8 @@ async def book_ws(sock: WebSocket, book_id: str, ws: store.Workspace = Depends(c
             job.subscribers.add(sub)
         try:
             await sock.send_json({"type": "status", "status": job.status})
+            if (ahead := jobs_ahead(book_jobs, job)):
+                await sock.send_json({"type": "queue_position", "ahead": ahead})
             for ev in snapshot:
                 await sock.send_json(ev)
             while not (job.done.is_set() and sub.empty()):
