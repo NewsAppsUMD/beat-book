@@ -34,6 +34,7 @@ from urllib.parse import urljoin, urldefrag, urlparse
 
 import httpx
 
+from beatbook.paths import data_dir
 from beatbook.corpus.ingest import (
     MAX_FILE_BYTES,
     URL_FETCH_TIMEOUT,
@@ -45,7 +46,7 @@ from beatbook.corpus.ingest import (
     extract_text,
 )
 
-CACHE_DIR = Path(".cache") / "web_pages"
+CACHE_DIR = data_dir() / ".cache" / "web_pages"
 CACHE_TTL_SECONDS = 7 * 24 * 3600
 MAX_REDIRECTS = 5
 # What the model is shown per page: ~15k tokens, matching the old server

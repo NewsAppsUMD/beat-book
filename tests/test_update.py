@@ -665,7 +665,6 @@ def _client(tmp_path, monkeypatch):
     from beatbook import app as app_module
     from fastapi.testclient import TestClient
     store, book = built_book(tmp_path, monkeypatch)
-    monkeypatch.setattr(app_module, "OUTPUT_DIR", tmp_path)
     monkeypatch.setattr(app_module, "job_queue", None)
     monkeypatch.setattr(app_module, "book_jobs", {})
     return TestClient(app_module.app), app_module, store, book
@@ -715,7 +714,6 @@ def test_versions_are_listed_and_served(tmp_path, monkeypatch):
     update_book(book, "stories", NEW_STORIES)
     from beatbook import app as app_module
     from fastapi.testclient import TestClient
-    monkeypatch.setattr(app_module, "OUTPUT_DIR", tmp_path)
     client = TestClient(app_module.app)
     listing = client.get(f"/books/{book['id']}/versions").json()
     assert listing["current"] == 2 and [v["n"] for v in listing["versions"]] == [1]
@@ -749,7 +747,7 @@ def test_the_worker_hands_update_jobs_to_run_update(monkeypatch, tmp_path):
     from beatbook.jobs import worker
     calls = []
 
-    async def fake(book_id, kind, new_stories, emit, anthropic_key, make_embed_client, chat_provider=None):
+    async def fake(book_id, kind, new_stories, emit, anthropic_key, make_embed_client, chat_provider=None, ws=None):
         calls.append((book_id, kind, new_stories))
 
     monkeypatch.setattr(worker, "run_update", fake)

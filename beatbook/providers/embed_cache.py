@@ -27,7 +27,9 @@ from typing import Any, Dict, List
 
 import numpy as np
 
-CACHE_DIR = Path(".cache") / "embeddings"
+from beatbook.paths import data_dir
+
+CACHE_DIR = data_dir() / ".cache" / "embeddings"
 _LOOKUP_CHUNK = 500     # keys per SELECT, under SQLite's variable limit
 
 

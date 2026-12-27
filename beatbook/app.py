@@ -30,9 +30,10 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
-from fastapi import FastAPI, File, Form, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, File, Form, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.requests import HTTPConnection
 from pydantic import BaseModel, Field
 
 # Load .env (a shell variable wins; differences are recorded, see env_settings).
@@ -41,21 +42,22 @@ from beatbook.providers.env_settings import ENV_OVERRIDES, is_secret as _is_secr
 load_env(Path(__file__).resolve().parent.parent / ".env")
 
 
-def _check_existing_books() -> int:
+def _check_existing_books(ws=None) -> int:
     """Run the damaged-draft check on ready books built before it existed
     (records with no "warning" field), and again on flagged books so a
     corrected check can clear them. Returns how many it flagged."""
     from beatbook.writing.draft_check import check_draft
+    ws = ws or store.DEFAULT
     flagged = 0
-    for rec in store.list_books():
+    for rec in ws.list_books():
         if rec.get("status") != "ready" or rec.get("warning") == "":
             continue
         stem = rec.get("stem", "")
-        md = OUTPUT_DIR / f"{stem}.md"
+        md = ws.output_dir / f"{stem}.md"
         if not md.exists():
             continue
         continuations, record = None, None
-        manifest = OUTPUT_DIR / f"{stem}.manifest.json"
+        manifest = ws.output_dir / f"{stem}.manifest.json"
         if manifest.exists():
             try:
                 record = json.loads(manifest.read_text(encoding="utf-8"))
@@ -67,7 +69,7 @@ def _check_existing_books() -> int:
         if record is not None and "draft_check" in record:
             record["draft_check"] = verdict      # the build record shows the same verdict
             manifest.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
-        store.update_book(rec["id"], warning=" ".join(verdict["problems"]))
+        ws.update_book(rec["id"], warning=" ".join(verdict["problems"]))
         flagged += 0 if verdict["ok"] else 1
     return flagged
 
@@ -139,22 +141,37 @@ book_jobs: Dict[str, BookJob] = {}
 _worker_task: "asyncio.Task | None" = None
 
 
+def _open_library(ws: store.Workspace) -> None:
+    """Put one library in order after a restart."""
+    where = f" in workspace {ws.id[:8]}" if ws.id else ""
+    n = ws.reconcile_on_startup()
+    if n:
+        print(f"[startup] marked {n} interrupted book(s) as failed{where}", flush=True)
+    adopted = ws.adopt_orphan_files()
+    if adopted:
+        print(f"[startup] adopted {adopted} pre-existing beat book(s) into library{where}", flush=True)
+    grouped = ws.backfill_source_groups()
+    if grouped:
+        print(f"[startup] grouped {grouped} book(s) by the stories they were built from{where}", flush=True)
+    flagged = _check_existing_books(ws)
+    if flagged:
+        print(f"[startup] {flagged} existing beat book(s) look damaged; they are marked in the library{where}",
+              flush=True)
+
+
+def current_workspace(conn: HTTPConnection) -> store.Workspace:
+    """The library this request may use. Every route that reads or writes
+    books takes it from here."""
+    return getattr(conn.state, "workspace", None) or store.DEFAULT
+
+
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
     global job_queue, _worker_task
-    n = store.reconcile_on_startup()
-    if n:
-        print(f"[startup] marked {n} interrupted book(s) as failed", flush=True)
-    adopted = store.adopt_orphan_files()
-    if adopted:
-        print(f"[startup] adopted {adopted} pre-existing beat book(s) into library", flush=True)
-    grouped = store.backfill_source_groups()
-    if grouped:
-        print(f"[startup] grouped {grouped} book(s) by the stories they were built from", flush=True)
+    _open_library(store.DEFAULT)
+    for ws in store.all_workspaces():
+        _open_library(ws)
     log_model_settings()
-    flagged = _check_existing_books()
-    if flagged:
-        print(f"[startup] {flagged} existing beat book(s) look damaged; they are marked in the library", flush=True)
     job_queue = asyncio.Queue()
     _worker_task = asyncio.create_task(generation_worker(job_queue, book_jobs))
     print("[startup] generation worker started (single process — do not use "
@@ -179,6 +196,7 @@ _INGEST_CONCURRENCY = 4
 class SessionData:
     pipeline_result: PipelineResult
     embed_model: Optional[str] = None
+    workspace: store.Workspace = store.DEFAULT
 
 # In-memory handoff between /process and POST /books: session_id → SessionData.
 # Bounded so heavy corpora don't leak — once POST /books runs, the BookJob owns
@@ -187,8 +205,9 @@ _SESSIONS_CAP = 16
 sessions: "OrderedDict[str, SessionData]" = OrderedDict()
 
 
-def _remember_session(session_id: str, result: PipelineResult, embed_model: Optional[str] = None) -> None:
-    sessions[session_id] = SessionData(pipeline_result=result, embed_model=embed_model)
+def _remember_session(session_id: str, result: PipelineResult, embed_model: Optional[str] = None,
+                      ws: store.Workspace = store.DEFAULT) -> None:
+    sessions[session_id] = SessionData(pipeline_result=result, embed_model=embed_model, workspace=ws)
     sessions.move_to_end(session_id)
     while len(sessions) > _SESSIONS_CAP:
         sessions.popitem(last=False)
@@ -197,13 +216,23 @@ def _remember_session(session_id: str, result: PipelineResult, embed_model: Opti
 @dataclass
 class IngestJob:
     job_id: str
+    workspace: store.Workspace = store.DEFAULT
     msg_queue: queue.Queue = field(default_factory=queue.Queue)
     done: bool = False
     result: Optional[dict] = None
     error: str = ""
 
 
+# Finished ones are kept for a browser that reconnects, up to a limit: each
+# holds the text of the stories it found.
+_INGEST_JOBS_CAP = 32
 ingest_jobs: Dict[str, IngestJob] = {}
+
+
+def _remember_ingest_job(job: IngestJob) -> None:
+    ingest_jobs[job.job_id] = job
+    for old in [k for k, j in ingest_jobs.items() if j.done][:max(0, len(ingest_jobs) - _INGEST_JOBS_CAP)]:
+        ingest_jobs.pop(old)
 
 
 class StoryIn(BaseModel):
@@ -223,11 +252,6 @@ class StoryIn(BaseModel):
 class ProcessRequest(BaseModel):
     stories: List[StoryIn] = Field(default_factory=list)
     embed_model: Optional[str] = None
-
-OUTPUT_DIR = Path("output")
-OUTPUT_DIR.mkdir(exist_ok=True)
-SANDBOX_ROOT = OUTPUT_DIR / "sandboxes"
-SANDBOX_ROOT.mkdir(exist_ok=True)
 
 # ─────────────────────────────────────────────────────────────────────────────
 # ROUTES
@@ -394,6 +418,7 @@ async def _run_ingest_job(
 async def ingest_start(
     files: List[UploadFile] = File(default_factory=list),
     urls: str = Form(""),
+    ws: store.Workspace = Depends(current_workspace),
 ):
     """Start ingest in the background and return a job id."""
     anthropic_key = os.environ.get("ANTHROPIC_API_KEY", "")
@@ -417,8 +442,8 @@ async def ingest_start(
         buffered_files.append((f.filename or "upload.bin", raw))
 
     job_id = str(uuid.uuid4())[:10]
-    job = IngestJob(job_id=job_id)
-    ingest_jobs[job_id] = job
+    job = IngestJob(job_id=job_id, workspace=ws)
+    _remember_ingest_job(job)
 
     asyncio.create_task(
         _run_ingest_job(
@@ -434,9 +459,9 @@ async def ingest_start(
 
 
 @app.get("/ingest/stream/{job_id}")
-async def ingest_stream(job_id: str):
+async def ingest_stream(job_id: str, ws: store.Workspace = Depends(current_workspace)):
     job = ingest_jobs.get(job_id)
-    if not job:
+    if not job or job.workspace is not ws:
         return JSONResponse({"error": "Invalid ingest job."}, status_code=404)
 
     async def event_stream():
@@ -453,7 +478,7 @@ async def ingest_stream(job_id: str):
 
 
 @app.post("/process")
-async def process(body: ProcessRequest):
+async def process(body: ProcessRequest, ws: store.Workspace = Depends(current_workspace)):
     """Run the embedding + clustering pipeline on a confirmed list of stories.
     Streams SSE progress events, terminates with a session_id the frontend can
     open over WebSocket for the agent conversation."""
@@ -517,7 +542,7 @@ async def process(body: ProcessRequest):
             return
 
         session_id = str(uuid.uuid4())[:8]
-        _remember_session(session_id, result, embed_model=body.embed_model)
+        _remember_session(session_id, result, embed_model=body.embed_model, ws=ws)
 
         yield (
             "data: " + json.dumps({
@@ -866,8 +891,8 @@ class FolderRequest(BaseModel):
 
 
 @app.get("/books")
-async def list_books_endpoint():
-    books = store.list_books()
+async def list_books_endpoint(ws: store.Workspace = Depends(current_workspace)):
+    books = ws.list_books()
     for b in books:
         j = book_jobs.get(b["id"])
         b["is_active"] = bool(j and not j.done.is_set())
@@ -875,8 +900,8 @@ async def list_books_endpoint():
 
 
 @app.get("/books/{book_id}")
-async def get_book_endpoint(book_id: str):
-    rec = store.get_book(book_id)
+async def get_book_endpoint(book_id: str, ws: store.Workspace = Depends(current_workspace)):
+    rec = ws.get_book(book_id)
     if not rec:
         return JSONResponse({"error": "Beat book not found."}, status_code=404)
     return JSONResponse(rec)
@@ -896,29 +921,29 @@ BOOK_FILE_SUFFIXES = tuple(v[0] for v in _BOOK_FILES.values())
 
 
 @app.get("/books/{book_id}/files/{kind}")
-async def get_book_file(book_id: str, kind: str):
+async def get_book_file(book_id: str, kind: str, ws: store.Workspace = Depends(current_workspace)):
     """Serve one of a book's output files by book id. Replaces the old static
     mount of the whole output/ directory, which let any client that could
     reach the server list-guess stems and read full source text, library.json,
     and the research agent's sandbox. The app still has no authentication, so
     keep it bound to 127.0.0.1."""
-    rec = store.get_book(book_id)
+    rec = ws.get_book(book_id)
     if not rec:
         return JSONResponse({"error": "Beat book not found."}, status_code=404)
     spec = _BOOK_FILES.get(kind)
     if spec is None:
         return JSONResponse({"error": f"Unknown file '{kind}'."}, status_code=404)
-    path = OUTPUT_DIR / f"{rec['stem']}{spec[0]}"
+    path = ws.output_dir / f"{rec['stem']}{spec[0]}"
     if not path.is_file():
         return JSONResponse({"error": "Not available for this beat book."}, status_code=404)
     return FileResponse(path, media_type=spec[1], headers={"Cache-Control": "no-store"})
 
 
 @app.get("/books/{book_id}/versions")
-async def list_book_versions(book_id: str):
+async def list_book_versions(book_id: str, ws: store.Workspace = Depends(current_workspace)):
     """The earlier versions saved by updates, oldest first, plus the current
     one. Version ``version`` is the file set the reader shows now."""
-    rec = store.get_book(book_id)
+    rec = ws.get_book(book_id)
     if not rec:
         return JSONResponse({"error": "Beat book not found."}, status_code=404)
     return JSONResponse({
@@ -928,9 +953,9 @@ async def list_book_versions(book_id: str):
 
 
 @app.get("/books/{book_id}/versions/{n}/files/{kind}")
-async def get_book_version_file(book_id: str, n: int, kind: str):
+async def get_book_version_file(book_id: str, n: int, kind: str, ws: store.Workspace = Depends(current_workspace)):
     """One file of an earlier version, by the same names as ``/files/{kind}``."""
-    rec = store.get_book(book_id)
+    rec = ws.get_book(book_id)
     if not rec:
         return JSONResponse({"error": "Beat book not found."}, status_code=404)
     spec = _BOOK_FILES.get(kind)
@@ -938,26 +963,26 @@ async def get_book_version_file(book_id: str, n: int, kind: str):
         return JSONResponse({"error": f"Unknown file '{kind}'."}, status_code=404)
     if n not in {v.get("n") for v in (rec.get("versions") or [])}:
         return JSONResponse({"error": "No such version."}, status_code=404)
-    path = store.version_dir(rec["stem"], n) / f"{rec['stem']}{spec[0]}"
+    path = ws.version_dir(rec["stem"], n) / f"{rec['stem']}{spec[0]}"
     if not path.is_file():
         return JSONResponse({"error": "Not available for this version."}, status_code=404)
     return FileResponse(path, media_type=spec[1], headers={"Cache-Control": "no-store"})
 
 
 @app.get("/books/{book_id}/docx")
-async def download_book_docx(book_id: str):
+async def download_book_docx(book_id: str, ws: store.Workspace = Depends(current_workspace)):
     """Convert the canonical beat-book Markdown to a Word document on demand."""
-    rec = store.get_book(book_id)
+    rec = ws.get_book(book_id)
     if not rec:
         return JSONResponse({"error": "Beat book not found."}, status_code=404)
     stem = rec.get("stem", "")
-    md_path = OUTPUT_DIR / f"{stem}.md"
+    md_path = ws.output_dir / f"{stem}.md"
     if not md_path.exists():
         return JSONResponse(
             {"error": "This beat book isn't ready to download yet."}, status_code=409)
     entries = None
     stats = None
-    citations_path = OUTPUT_DIR / f"{stem}.json"
+    citations_path = ws.output_dir / f"{stem}.json"
     if citations_path.exists():
         try:
             payload = json.loads(citations_path.read_text(encoding="utf-8"))
@@ -978,11 +1003,11 @@ async def download_book_docx(book_id: str):
 
 
 @app.post("/books")
-async def create_book_endpoint(body: CreateBookRequest):
+async def create_book_endpoint(body: CreateBookRequest, ws: store.Workspace = Depends(current_workspace)):
     """Enqueue a beat book for background generation. Returns immediately with a
     book_id; progress streams over WS /ws/books/{book_id}."""
     sess = sessions.get(body.session_id)
-    if sess is None:
+    if sess is None or sess.workspace is not ws:
         return JSONResponse(
             {"error": "Invalid or expired session. Please re-run the pipeline."},
             status_code=404,
@@ -1005,7 +1030,7 @@ async def create_book_endpoint(body: CreateBookRequest):
         desired = desired[:-3]
     provisional_title = (body.title or "").strip() or _prettify_stem(desired)
 
-    rec = store.create_book(
+    rec = ws.create_book(
         title=provisional_title,
         desired_stem=desired,
         num_stories=len(pr.stories),
@@ -1017,7 +1042,7 @@ async def create_book_endpoint(body: CreateBookRequest):
         folder_id=body.folder_id,
     )
 
-    job = BookJob(book_id=rec["id"], pipeline_result=pr, selected_topics=selected, style=style,
+    job = BookJob(book_id=rec["id"], workspace=ws, pipeline_result=pr, selected_topics=selected, style=style,
                   target_words=target_words, embed_model=sess.embed_model, web_research=body.web_research,
                   custom_instructions=instructions)
     book_jobs[rec["id"]] = job
@@ -1028,11 +1053,11 @@ async def create_book_endpoint(body: CreateBookRequest):
 
 
 @app.post("/books/{book_id}/updates")
-async def update_book_endpoint(book_id: str, body: UpdateBookRequest):
+async def update_book_endpoint(book_id: str, body: UpdateBookRequest, ws: store.Workspace = Depends(current_workspace)):
     """Enqueue an update to a finished book: add stories to it, or rerun web
     research on it. Returns at once; progress streams over WS /ws/books/{id}.
     The book stays readable, and unchanged, until the update has succeeded."""
-    rec = store.get_book(book_id)
+    rec = ws.get_book(book_id)
     if not rec:
         return JSONResponse({"error": "Beat book not found."}, status_code=404)
     if body.kind not in UPDATE_KINDS:
@@ -1051,13 +1076,13 @@ async def update_book_endpoint(book_id: str, body: UpdateBookRequest):
     if body.kind == "stories" and not stories:
         return JSONResponse({"error": "No stories provided."}, status_code=400)
     stem = rec.get("stem", "")
-    if not (OUTPUT_DIR / f"{stem}_sources.json").is_file() or not (OUTPUT_DIR / f"{stem}.md").is_file():
+    if not (ws.output_dir / f"{stem}_sources.json").is_file() or not (ws.output_dir / f"{stem}.md").is_file():
         return JSONResponse(
             {"error": "This beat book's stories weren't saved, so it can't be updated. Build it again to update it."},
             status_code=409)
 
-    store.update_book(book_id, status="updating", update_error="")
-    job = BookJob(book_id=book_id, kind=body.kind, new_stories=stories if body.kind == "stories" else None,
+    ws.update_book(book_id, status="updating", update_error="")
+    job = BookJob(book_id=book_id, workspace=ws, kind=body.kind, new_stories=stories if body.kind == "stories" else None,
                   style=rec.get("style") or "narrative", status="updating")
     book_jobs[book_id] = job
     if job_queue is not None:
@@ -1066,41 +1091,41 @@ async def update_book_endpoint(book_id: str, body: UpdateBookRequest):
 
 
 @app.patch("/books/{book_id}")
-async def patch_book_endpoint(book_id: str, body: PatchBookRequest):
-    rec = store.get_book(book_id)
+async def patch_book_endpoint(book_id: str, body: PatchBookRequest, ws: store.Workspace = Depends(current_workspace)):
+    rec = ws.get_book(book_id)
     if not rec:
         return JSONResponse({"error": "Beat book not found."}, status_code=404)
     if body.title is not None:
-        store.update_book(book_id, title=body.title.strip() or rec["title"])
+        ws.update_book(book_id, title=body.title.strip() or rec["title"])
     if body.opened:
-        store.mark_opened(book_id)
+        ws.mark_opened(book_id)
     if "folder_id" in body.model_fields_set:
         try:
-            store.move_book(book_id, body.folder_id)
+            ws.move_book(book_id, body.folder_id)
         except store.FolderError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
-    return JSONResponse(store.get_book(book_id))
+    return JSONResponse(ws.get_book(book_id))
 
 
 # ── Folders ──────────────────────────────────────────────────────────────────
 
 @app.get("/folders")
-async def list_folders_endpoint():
-    return JSONResponse(store.list_folders())
+async def list_folders_endpoint(ws: store.Workspace = Depends(current_workspace)):
+    return JSONResponse(ws.list_folders())
 
 
 @app.post("/folders")
-async def create_folder_endpoint(body: FolderRequest):
+async def create_folder_endpoint(body: FolderRequest, ws: store.Workspace = Depends(current_workspace)):
     try:
-        return JSONResponse(store.create_folder(body.name))
+        return JSONResponse(ws.create_folder(body.name))
     except store.FolderError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
 
 
 @app.patch("/folders/{folder_id}")
-async def rename_folder_endpoint(folder_id: str, body: FolderRequest):
+async def rename_folder_endpoint(folder_id: str, body: FolderRequest, ws: store.Workspace = Depends(current_workspace)):
     try:
-        folder = store.rename_folder(folder_id, body.name)
+        folder = ws.rename_folder(folder_id, body.name)
     except store.FolderError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
     if folder is None:
@@ -1109,17 +1134,17 @@ async def rename_folder_endpoint(folder_id: str, body: FolderRequest):
 
 
 @app.delete("/folders/{folder_id}")
-async def delete_folder_endpoint(folder_id: str):
+async def delete_folder_endpoint(folder_id: str, ws: store.Workspace = Depends(current_workspace)):
     """Remove a folder. Its books are kept and become unfiled."""
-    moved = store.delete_folder(folder_id)
+    moved = ws.delete_folder(folder_id)
     if moved is None:
         return JSONResponse({"error": "Folder not found."}, status_code=404)
     return JSONResponse({"ok": True, "books_unfiled": moved})
 
 
 @app.delete("/books/{book_id}")
-async def delete_book_endpoint(book_id: str):
-    rec = store.get_book(book_id)
+async def delete_book_endpoint(book_id: str, ws: store.Workspace = Depends(current_workspace)):
+    rec = ws.get_book(book_id)
     if not rec:
         return JSONResponse({"error": "Beat book not found."}, status_code=404)
     job = book_jobs.get(book_id)
@@ -1128,29 +1153,29 @@ async def delete_book_endpoint(book_id: str):
             {"error": f"Cannot delete a beat book while it is {rec['status']}."},
             status_code=409,
         )
-    removed = store.delete_book(book_id)
+    removed = ws.delete_book(book_id)
     if removed:
         stem = removed.get("stem", "")
         for suffix in BOOK_FILE_SUFFIXES:
             try:
-                (OUTPUT_DIR / f"{stem}{suffix}").unlink(missing_ok=True)
+                (ws.output_dir / f"{stem}{suffix}").unlink(missing_ok=True)
             except OSError:
                 pass
-        shutil.rmtree(SANDBOX_ROOT / book_id, ignore_errors=True)
-        store.delete_versions(stem)
+        shutil.rmtree(ws.sandbox_root / book_id, ignore_errors=True)
+        ws.delete_versions(stem)
     book_jobs.pop(book_id, None)
     return JSONResponse({"ok": True})
 
 
 @app.websocket("/ws/books/{book_id}")
-async def book_ws(ws: WebSocket, book_id: str):
+async def book_ws(sock: WebSocket, book_id: str, ws: store.Workspace = Depends(current_workspace)):
     """Reconnectable progress for a generating book. On connect: status snapshot
     + replayed buffer, then live events. Falls back to the durable store record
     when no live job exists (e.g. refresh after the job finished, or a restart)."""
-    await ws.accept()
+    await sock.accept()
     job = book_jobs.get(book_id)
 
-    if job is not None:
+    if job is not None and job.workspace is ws:
         sub: asyncio.Queue = asyncio.Queue(maxsize=1000)
         # Snapshot the buffer AND register under the same lock so the live
         # stream picks up exactly where the replay ends — no gap, no dupe.
@@ -1158,13 +1183,13 @@ async def book_ws(ws: WebSocket, book_id: str):
             snapshot = list(job.events)
             job.subscribers.add(sub)
         try:
-            await ws.send_json({"type": "status", "status": job.status})
+            await sock.send_json({"type": "status", "status": job.status})
             for ev in snapshot:
-                await ws.send_json(ev)
+                await sock.send_json(ev)
             while not (job.done.is_set() and sub.empty()):
                 try:
                     ev = await asyncio.wait_for(sub.get(), timeout=1.0)
-                    await ws.send_json(ev)
+                    await sock.send_json(ev)
                 except asyncio.TimeoutError:
                     continue
         except WebSocketDisconnect:
@@ -1175,30 +1200,30 @@ async def book_ws(ws: WebSocket, book_id: str):
             async with job.lock:
                 job.subscribers.discard(sub)
         with contextlib.suppress(Exception):
-            await ws.close()
+            await sock.close()
         return
 
     # No live job — synthesize a terminal message from the durable record.
-    rec = store.get_book(book_id)
+    rec = ws.get_book(book_id)
     if not rec:
         with contextlib.suppress(Exception):
-            await ws.send_json({"type": "error", "text": "Unknown beat book."})
-            await ws.close()
+            await sock.send_json({"type": "error", "text": "Unknown beat book."})
+            await sock.close()
         return
     with contextlib.suppress(Exception):
-        await ws.send_json({"type": "status", "status": rec["status"]})
+        await sock.send_json({"type": "status", "status": rec["status"]})
         if rec["status"] == "ready":
             stem = rec["stem"]
             filename = f"{stem}.md"
-            await ws.send_json({
+            await sock.send_json({
                 "type": "beat_book",
                 "filename": filename,
                 "markdown_path": f"/books/{quote(book_id)}/files/markdown",
                 "stem": stem,
             })
         elif rec["status"] == "failed":
-            await ws.send_json({"type": "error", "text": rec.get("error") or "Generation failed."})
-        await ws.close()
+            await sock.send_json({"type": "error", "text": rec.get("error") or "Generation failed."})
+        await sock.close()
 
 
 # ─────────────────────────────────────────────────────────────────────────────

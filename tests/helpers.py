@@ -90,7 +90,6 @@ def isolate(tmp_path, monkeypatch):
     from beatbook.library import store
     monkeypatch.setattr(store, "OUTPUT_DIR", tmp_path)
     monkeypatch.setattr(store, "LIBRARY_PATH", tmp_path / "library.json")
-    monkeypatch.setattr(stages, "SANDBOX_ROOT", tmp_path / "sandboxes")
 
     async def replay(pipeline_result, provider, on_message, on_beat_book, *a, trace=None, **kw):
         if trace is not None:

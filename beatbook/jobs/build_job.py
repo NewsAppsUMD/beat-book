@@ -34,10 +34,11 @@ async def run_generation(
     chat_provider: Optional[ChatProvider] = None,
     web_research: bool = True,
     custom_instructions: str = "",
+    ws: store.Workspace = store.DEFAULT,
 ) -> None:
     """Run one beat book end to end. Never raises — terminal state is recorded
     in the store and emitted as a ``beat_book`` or ``error`` event."""
-    book = store.get_book(book_id)
+    book = ws.get_book(book_id)
     # Stem is reserved+frozen at create_book time; force all output paths onto it
     # so two corpora with the same top topic can never overwrite each other.
     stem = book["stem"] if book else f"beat_book_{book_id}"
@@ -45,12 +46,12 @@ async def run_generation(
 
     no_key = stages.missing_key(anthropic_key, chat_provider, web_research, "this build")
     if no_key:
-        store.update_book(book_id, status="failed", error=no_key)
+        ws.update_book(book_id, status="failed", error=no_key)
         await emit({"type": "error", "text": no_key})
         await emit({"type": "status", "status": "failed"})
         return
 
-    store.update_book(book_id, status="generating", target_words=target_words, web_research=web_research)
+    ws.update_book(book_id, status="generating", target_words=target_words, web_research=web_research)
     await emit({"type": "status", "status": "generating"})
 
     # ── Build manifest: a durable record of how this book was made ──────────
@@ -82,7 +83,7 @@ async def run_generation(
         "research_changes": {},
         "errors": [],
     }
-    manifest_path = store.OUTPUT_DIR / f"{stem}.manifest.json"
+    manifest_path = ws.output_dir / f"{stem}.manifest.json"
 
     def _stage(name: str, started: float) -> None:
         record_stage(manifest, name, started)
@@ -97,7 +98,7 @@ async def run_generation(
     t_agent = time.time()
 
     loop = asyncio.get_event_loop()
-    sandbox_dir = stages.SANDBOX_ROOT / book_id
+    sandbox_dir = ws.sandbox_root / book_id
     sandbox_dir.mkdir(parents=True, exist_ok=True)
 
     book_written = False
@@ -118,13 +119,13 @@ async def run_generation(
                 None, lambda: trim_draft(markdown, target_words, chat_provider,
                                          _final_max_tokens(target_words), **with_instructions(custom_instructions)))
             if trim_record.get("used"):
-                (store.OUTPUT_DIR / f"{stem}.untrimmed.md").write_text(markdown, encoding="utf-8")
+                (ws.output_dir / f"{stem}.untrimmed.md").write_text(markdown, encoding="utf-8")
                 trim_record["changes"] = draft_diff(markdown, trimmed)
                 markdown = trimmed
             manifest["trim"] = trim_record
             _stage("trim", t_trim)
             await emit({"type": "message", "text": trim_record.get("reason", "")})
-        (store.OUTPUT_DIR / f"{stem}.draft.md").write_text(markdown, encoding="utf-8")
+        (ws.output_dir / f"{stem}.draft.md").write_text(markdown, encoding="utf-8")
         t_research = time.time()
 
         # 2-3. Research the draft (unless the reporter turned web research off)
@@ -137,14 +138,14 @@ async def run_generation(
             _stage("research", t_research)
 
         # 4. Canonical markdown.
-        (store.OUTPUT_DIR / filename).write_text(revised_markdown, encoding="utf-8")
+        (ws.output_dir / filename).write_text(revised_markdown, encoding="utf-8")
 
         # Label a damaged draft (reasoning left in, the book written twice)
         # instead of presenting it as an ordinary finished book.
         verdict = check_draft(revised_markdown, target_words,
                               continuations=(agent_trace.get("final_write") or {}).get("continuation_rounds"))
         manifest["draft_check"] = verdict
-        store.update_book(book_id, warning=" ".join(verdict["problems"]))
+        ws.update_book(book_id, warning=" ".join(verdict["problems"]))
         if not verdict["ok"]:
             await emit({"type": "error", "text": "This book may be damaged. " + " ".join(verdict["problems"])})
         await emit({"type": "beat_book_markdown_saved", "filename": filename})
@@ -154,7 +155,7 @@ async def run_generation(
         def _finish_ready():
             """Mark ready + emit the terminal beat_book event (shared by the
             success and citation-skipped/failed-but-markdown-exists paths)."""
-            store.update_book(book_id, status="ready", title=final_title,
+            ws.update_book(book_id, status="ready", title=final_title,
                               write_model=str(getattr(chat_provider, "agent_model", "") or ""))
 
         async def _emit_beat_book():
@@ -180,9 +181,9 @@ async def run_generation(
             book_written = True
             return
         entries, sources = cited
-        (store.OUTPUT_DIR / f"{stem}.json").write_text(
+        (ws.output_dir / f"{stem}.json").write_text(
             json.dumps(entries, indent=2, ensure_ascii=False), encoding="utf-8")
-        (store.OUTPUT_DIR / f"{stem}_sources.json").write_text(
+        (ws.output_dir / f"{stem}_sources.json").write_text(
             json.dumps(sources, indent=2, ensure_ascii=False), encoding="utf-8")
         _stage("citations", t_cite)
 
@@ -207,7 +208,7 @@ async def run_generation(
         traceback.print_exc()
         manifest["errors"].append(f"agent: {type(e).__name__}: {e}")
         _save_manifest("failed")
-        store.update_book(book_id, status="failed", error=f"{type(e).__name__}: {e}")
+        ws.update_book(book_id, status="failed", error=f"{type(e).__name__}: {e}")
         await emit({"type": "error", "text": f"Agent error ({type(e).__name__}): {e}"})
         await emit({"type": "status", "status": "failed"})
         return
@@ -216,7 +217,7 @@ async def run_generation(
     # limits). Treat that as a failure so the dot doesn't hang on "generating".
     _save_manifest("ready" if book_written else "failed")
     if not book_written:
-        store.update_book(book_id, status="failed",
+        ws.update_book(book_id, status="failed",
                           error="agent finished without producing a beat book")
         await emit({"type": "error",
                     "text": "The agent finished without producing a beat book. Please try again."})

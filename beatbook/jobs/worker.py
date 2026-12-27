@@ -48,6 +48,7 @@ _MAX_BUFFER = 4000
 @dataclass
 class BookJob:
     book_id: str
+    workspace: store.Workspace = store.DEFAULT   # the library the book is in
     pipeline_result: Any = None              # PipelineResult; nulled after run
     selected_topics: List[str] = field(default_factory=list)
     style: str = "narrative"
@@ -110,17 +111,18 @@ async def generation_worker(job_queue: asyncio.Queue, book_jobs: dict) -> None:
                 try:
                     await run_update(
                         book_id, job.kind, job.new_stories, emit, anthropic_key,
-                        lambda model: get_embed_client(model_override=model))
+                        lambda model: get_embed_client(model_override=model),
+                        ws=job.workspace)
                 except Exception:
                     # run_update handles its own errors; a backstop, as below.
                     traceback.print_exc()
-                    store.update_book(book_id, status="ready", update_error="internal error")
+                    job.workspace.update_book(book_id, status="ready", update_error="internal error")
                     try:
                         await emit({"type": "error", "text": "Internal error during the update.", "update": True})
                     except Exception:
                         pass
                 finally:
-                    rec = store.get_book(book_id)
+                    rec = job.workspace.get_book(book_id)
                     job.status = rec.get("status", "failed") if rec else "failed"
                     job.new_stories = None
                     job.done.set()
@@ -145,18 +147,19 @@ async def generation_worker(job_queue: asyncio.Queue, book_jobs: dict) -> None:
                     custom_instructions=job.custom_instructions,
                     chat_provider=chat_pvd,
                     web_research=job.web_research,
+                    ws=job.workspace,
                 )
             except Exception:
                 # run_generation already handles its own errors; this is a backstop
                 # so one bad job can never kill the worker.
                 traceback.print_exc()
-                store.update_book(book_id, status="failed", error="internal error")
+                job.workspace.update_book(book_id, status="failed", error="internal error")
                 try:
                     await emit({"type": "error", "text": "Internal error during generation."})
                 except Exception:
                     pass
             finally:
-                rec = store.get_book(book_id)
+                rec = job.workspace.get_book(book_id)
                 job.status = rec.get("status", "failed") if rec else "failed"
                 job.pipeline_result = None  # free the corpus; outputs are on disk now
                 job.done.set()

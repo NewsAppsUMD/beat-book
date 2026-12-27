@@ -56,7 +56,6 @@ def test_existing_books_are_checked_once_at_startup(tmp_path, monkeypatch):
     from beatbook.library import store
     monkeypatch.setattr(store, "OUTPUT_DIR", tmp_path)
     monkeypatch.setattr(store, "LIBRARY_PATH", tmp_path / "library.json")
-    monkeypatch.setattr(app, "OUTPUT_DIR", tmp_path)
     (tmp_path / "library.json").write_text(json.dumps([
         {"id": "good", "stem": "good_book", "status": "ready", "title": "Good"},
         {"id": "bad", "stem": "bad_book", "status": "ready", "title": "Bad"},
@@ -86,7 +85,6 @@ def test_a_length_only_warning_is_cleared_at_startup(tmp_path, monkeypatch):
     from beatbook.library import store
     monkeypatch.setattr(store, "OUTPUT_DIR", tmp_path)
     monkeypatch.setattr(store, "LIBRARY_PATH", tmp_path / "library.json")
-    monkeypatch.setattr(app, "OUTPUT_DIR", tmp_path)
     (tmp_path / "library.json").write_text(json.dumps([
         {"id": "long", "stem": "long_book", "status": "ready", "title": "Long", "target_words": 1000,
          "warning": "It is 2,775 words against a target of about 1,000, which usually means ..."}]))

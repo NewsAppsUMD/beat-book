@@ -126,7 +126,6 @@ def _client(tmp_path, monkeypatch):
     from beatbook import app as app_module
     from fastapi.testclient import TestClient
     store = isolate(tmp_path, monkeypatch)
-    monkeypatch.setattr(app_module, "OUTPUT_DIR", tmp_path)
     monkeypatch.setattr(app_module, "job_queue", None)
     monkeypatch.setattr(app_module, "book_jobs", {})
     return TestClient(app_module.app), app_module, store

@@ -150,6 +150,7 @@ Then open [http://127.0.0.1:8000](http://127.0.0.1:8000).
 beat-book/
 ├── app.py                      # Keeps `uvicorn app:app` working; the server is beatbook/app.py
 ├── beatbook/
+│   ├── paths.py                # Where data lives (DATA_DIR)
 │   ├── app.py                  # FastAPI server — ingest, process, /books, WS, lifespan worker
 │   ├── corpus/
 │   │   ├── ingest.py           # Multi-format extraction + LLM normalization
@@ -178,7 +179,7 @@ beat-book/
 │   │   ├── build_record.py     # Filling in and writing the build record (manifest)
 │   │   └── egress.py           # What each stage sends off the machine, from config
 │   ├── library/
-│   │   ├── store.py            # Library index (output/library.json) — CRUD + unique stems
+│   │   ├── store.py            # A library's index and files, one per Workspace — CRUD + unique stems
 │   │   ├── source_groups.py    # Which books were built from the same stories
 │   │   └── book_loader.py      # Rebuilds a book's stories and topics from disk, for updates
 │   └── providers/

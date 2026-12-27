@@ -16,7 +16,6 @@ import traceback
 from pathlib import Path
 from typing import Awaitable, Callable, Dict, List, Optional
 
-from beatbook.library import store
 from beatbook.writing import agent
 from beatbook.research import research_agent as _research_mod
 from beatbook.research.research_agent import run_research_agent
@@ -35,9 +34,6 @@ from beatbook.jobs.build_record import draft_diff
 # The writing agent. The build and the update both call it as ``stages.run_agent``,
 # so a test or an evaluation can stand in for it in one place.
 run_agent = agent.run_agent
-
-SANDBOX_ROOT = store.OUTPUT_DIR / "sandboxes"
-SANDBOX_ROOT.mkdir(exist_ok=True)
 
 
 def missing_key(anthropic_key: str, chat_provider, web_research: bool, job: str) -> str:

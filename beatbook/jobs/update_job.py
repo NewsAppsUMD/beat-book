@@ -73,6 +73,7 @@ async def run_update(
     anthropic_key: str,
     make_embed_client: Callable[[Optional[str]], Any],
     chat_provider: Optional[ChatProvider] = None,
+    ws: store.Workspace = store.DEFAULT,
 ) -> None:
     """Update a finished book. Never raises.
 
@@ -87,7 +88,7 @@ async def run_update(
     it was, ``ready``, with ``update_error`` saying what went wrong.
     ``make_embed_client(model)`` builds the embedding client for the model the
     book's citations were made with."""
-    book = store.get_book(book_id)
+    book = ws.get_book(book_id)
     if book is None:
         return
     stem = book["stem"]
@@ -96,10 +97,10 @@ async def run_update(
     # What the reporter asked for when the book was built still applies.
     instructions = str(book.get("custom_instructions") or "")
     loop = asyncio.get_event_loop()
-    sandbox_dir = stages.SANDBOX_ROOT / book_id
+    sandbox_dir = ws.sandbox_root / book_id
 
     async def fail(text: str, details: Optional[dict] = None) -> None:
-        store.update_book(book_id, status="ready", update_error=text)
+        ws.update_book(book_id, status="ready", update_error=text)
         if details:
             try:
                 sandbox_dir.mkdir(parents=True, exist_ok=True)
@@ -112,7 +113,7 @@ async def run_update(
     if kind not in UPDATE_KINDS:
         return await fail(f"Unknown update '{kind}'.")
 
-    old_manifest = _read_json_file(store.OUTPUT_DIR / f"{stem}.manifest.json")
+    old_manifest = _read_json_file(ws.output_dir / f"{stem}.manifest.json")
     # The two updates are separate: adding stories never searches the web, whatever the
     # book was built with. "Refresh web research" is the action that does.
     do_research = kind == "research"
@@ -123,7 +124,7 @@ async def run_update(
     if no_key:
         return await fail(no_key)
 
-    store.update_book(book_id, status="updating", update_error="")
+    ws.update_book(book_id, status="updating", update_error="")
     await emit({"type": "status", "status": "updating"})
     try:
         if chat_provider is None:
@@ -133,8 +134,8 @@ async def run_update(
         # 1. The book as it is now: its stories, topics and text.
         try:
             pipeline_result, embed_model = await loop.run_in_executor(
-                None, lambda: book_loader.load_corpus(book, store.OUTPUT_DIR))
-            current_md = (store.OUTPUT_DIR / filename).read_text(encoding="utf-8")
+                None, lambda: book_loader.load_corpus(book, ws.output_dir))
+            current_md = (ws.output_dir / filename).read_text(encoding="utf-8")
         except (book_loader.CorpusError, OSError) as e:
             return await fail(f"This book can't be updated: {e}")
         try:
@@ -180,7 +181,7 @@ async def run_update(
             merge = update.merge_new_stories(pipeline_result.stories, new_stories or [])
             if not merge.new_indices:
                 n = len(new_stories or [])
-                store.update_book(book_id, status="ready", update_error="")
+                ws.update_book(book_id, status="ready", update_error="")
                 await emit({"type": "update_unchanged",
                             "text": f"Nothing to add: {'the story' if n == 1 else f'all {n} stories'} "
                                     "you added " + ("is" if n == 1 else "are") + " already in the book.",
@@ -260,7 +261,7 @@ async def run_update(
             return await fail(f"Web research failed ({research_errors[-1][len('research: '):]}), "
                               "so the book was left as it was.")
         if not adding and final_md == current_md:
-            store.update_book(book_id, status="ready", update_error="")
+            ws.update_book(book_id, status="ready", update_error="")
             await emit({"type": "update_unchanged",
                         "text": "The research turned up nothing new to add, so the book is unchanged.",
                         "duplicates": []})
@@ -292,7 +293,7 @@ async def run_update(
                               continuations=(agent_trace.get("final_write") or {}).get("continuation_rounds"))
         manifest["draft_check"] = verdict
         changes = draft_diff(current_md, final_md)
-        n = store.snapshot_version(book_id)
+        n = ws.snapshot_version(book_id)
         if n is None:
             return await fail("This beat book was removed while it was being updated.")
         manifest["corpus"] = corpus_record(merged_result)
@@ -319,24 +320,24 @@ async def run_update(
         close(manifest, "ready", t_start)
         try:
             _write_files_together({
-                store.OUTPUT_DIR / filename: final_md,
-                store.OUTPUT_DIR / f"{stem}.draft.md": revised_md,
-                store.OUTPUT_DIR / f"{stem}.json": json.dumps(entries, indent=2, ensure_ascii=False),
-                store.OUTPUT_DIR / f"{stem}_sources.json": json.dumps(sources, indent=2, ensure_ascii=False),
-                store.OUTPUT_DIR / f"{stem}.manifest.json": json.dumps(manifest, indent=2, ensure_ascii=False, default=str),
+                ws.output_dir / filename: final_md,
+                ws.output_dir / f"{stem}.draft.md": revised_md,
+                ws.output_dir / f"{stem}.json": json.dumps(entries, indent=2, ensure_ascii=False),
+                ws.output_dir / f"{stem}_sources.json": json.dumps(sources, indent=2, ensure_ascii=False),
+                ws.output_dir / f"{stem}.manifest.json": json.dumps(manifest, indent=2, ensure_ascii=False, default=str),
             })
         except Exception:
             # The live files are still version n, so there is no earlier version n to list.
-            store.forget_version(book_id, n)
+            ws.forget_version(book_id, n)
             raise
         # The trimmed-away draft belonged to the build; it no longer matches the book.
-        (store.OUTPUT_DIR / f"{stem}.untrimmed.md").unlink(missing_ok=True)
+        (ws.output_dir / f"{stem}.untrimmed.md").unlink(missing_ok=True)
 
         topics = list(book.get("selected_topics") or [])
         if adding and update.NEW_MATERIAL_TOPIC in assignment.assigned.values() \
                 and update.NEW_MATERIAL_TOPIC not in topics:
             topics.append(update.NEW_MATERIAL_TOPIC)
-        store.update_book(
+        ws.update_book(
             book_id, status="ready", version=n + 1, selected_topics=topics, num_topics=len(topics),
             num_stories=len(stories_all), update_error="", warning=" ".join(verdict["problems"]),
             opened_at=None,                  # new material: show the book as unread again
