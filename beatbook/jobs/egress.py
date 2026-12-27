@@ -42,6 +42,8 @@ def _chat_destination() -> Dict[str, Any]:
 def _embed_destination() -> Dict[str, Any]:
     if get_embed_provider() == "ollama":
         return _destination(_host_of(get_ollama_host()), "Ollama")
+    if get_embed_provider() == "jina":
+        return _destination("api.jina.ai", "Jina")
     return _destination("api.openai.com", "OpenAI")
 
 

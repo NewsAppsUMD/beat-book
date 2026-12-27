@@ -18,13 +18,15 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
+import threading
 import time
 import uuid
 from collections import deque
-from typing import Deque, Dict, Iterable, Optional
+from typing import Callable, Deque, Dict, Iterable, Optional
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Request
@@ -91,6 +93,10 @@ LIMITS = {
     "MAX_QUEUE": 8,              # books waiting or running, all visitors
     "MAX_WORKSPACES": 300,
     "WORKSPACE_DAYS": 7,         # deleted after this long without use
+    # The host pays for embeddings. Past these, new work waits until tomorrow
+    # (UTC); work already started finishes, so a day can run a little over.
+    "EMBED_TOKENS_PER_WORKSPACE": 3_000_000,
+    "EMBED_TOKENS_PER_DAY": 20_000_000,
 }
 
 
@@ -123,6 +129,55 @@ def check_stories(stories: Iterable[dict], already: int = 0) -> None:
     check(sum(len(s.get("content") or "") for s in stories) <= limit("MAX_STORY_CHARS"),
           f"These stories are too long for the demo, which takes up to {limit('MAX_STORY_CHARS'):,} "
           "characters in all. Leave some out.")
+
+
+# ── What the host pays for ───────────────────────────────────────────────────
+
+class _EmbedSpend:
+    """Embedding tokens sent today, in all and by workspace. Kept in a file so
+    a restart doesn't start the day again."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+
+    def _today(self) -> dict:
+        day = time.strftime("%Y-%m-%d", time.gmtime())
+        try:
+            saved = json.loads(self._path().read_text())
+            if saved["day"] == day:
+                return saved
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        return {"day": day, "total": 0, "workspaces": {}}
+
+    @staticmethod
+    def _path():
+        return data_dir() / "embed_spend.json"
+
+    def add(self, workspace_id: str, tokens: int) -> None:
+        with self._lock:
+            today = self._today()
+            today["total"] += tokens
+            today["workspaces"][workspace_id] = today["workspaces"].get(workspace_id, 0) + tokens
+            tmp = self._path().with_suffix(".tmp")
+            tmp.write_text(json.dumps(today))
+            tmp.replace(self._path())
+
+    def check(self, workspace_id: str) -> None:
+        with self._lock:
+            today = self._today()
+        check(today["total"] < limit("EMBED_TOKENS_PER_DAY"),
+              "The demo has done all it can for today. Try again tomorrow.")
+        check(today["workspaces"].get(workspace_id, 0) < limit("EMBED_TOKENS_PER_WORKSPACE"),
+              "You've used today's share of the demo. Try again tomorrow.")
+
+
+embed_spend = _EmbedSpend()
+
+
+def embed_meter(ws: store.Workspace) -> Optional[Callable[[int], None]]:
+    """What to tell about a workspace's embedding use; None outside the demo."""
+    return (lambda tokens: embed_spend.add(ws.id, tokens)) if enabled() else None
 
 
 # ── The gate ─────────────────────────────────────────────────────────────────

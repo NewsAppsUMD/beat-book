@@ -28,6 +28,7 @@ import traceback
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, List, Optional
 
+from beatbook import demo
 from beatbook.library import store
 from beatbook.providers.embed_client import get_embed_client
 from beatbook.providers.chat_provider import get_chat_provider
@@ -127,7 +128,7 @@ async def generation_worker(job_queue: asyncio.Queue, book_jobs: dict) -> None:
                 try:
                     await run_update(
                         book_id, job.kind, job.new_stories, emit, anthropic_key,
-                        lambda model: get_embed_client(model_override=model),
+                        lambda model: get_embed_client(model_override=model, on_tokens=demo.embed_meter(job.workspace)),
                         ws=job.workspace)
                 except Exception:
                     # run_update handles its own errors; a backstop, as below.
@@ -144,7 +145,7 @@ async def generation_worker(job_queue: asyncio.Queue, book_jobs: dict) -> None:
                     job.done.set()
                 continue
             try:
-                embed_clt = get_embed_client(model_override=job.embed_model)
+                embed_clt = get_embed_client(model_override=job.embed_model, on_tokens=demo.embed_meter(job.workspace))
             except Exception:
                 # Missing key, unreachable Ollama host, bad model name, etc.
                 # Citation matching is best-effort — the beat book is still

@@ -122,6 +122,7 @@ from beatbook.providers.embed_client import (
     DEFAULT_OLLAMA_EMBED_MODEL,
     get_embed_client,
     get_embed_provider,
+    jina_embed_model,
     list_ollama_models,
 )
 from beatbook.providers import embed_cache
@@ -179,6 +180,7 @@ def _check_room_for_a_job(ws: store.Workspace) -> None:
     demo.check(not _working(ws), "One of your books is still being worked on. Wait for it to finish.")
     demo.check(sum(not j.done.is_set() for j in book_jobs.values()) < demo.limit("MAX_QUEUE"),
                "The demo is busy: too many books are waiting. Try again in a while.")
+    demo.embed_spend.check(ws.id)
 
 
 def _forget_workspace(ws: store.Workspace) -> None:
@@ -354,7 +356,8 @@ async def embed_config():
             result["models"] = []
         result["default_model"] = os.environ.get("OLLAMA_EMBED_MODEL", DEFAULT_OLLAMA_EMBED_MODEL)
     else:
-        model = os.environ.get("OPENAI_EMBED_MODEL", "text-embedding-3-small")
+        model = (jina_embed_model() if provider == "jina"
+                 else os.environ.get("OPENAI_EMBED_MODEL", "text-embedding-3-small"))
         result["models"] = [{"name": model}]
         result["default_model"] = model
     return JSONResponse(result)
@@ -577,10 +580,11 @@ async def process(body: ProcessRequest, ws: store.Workspace = Depends(current_wo
         return JSONResponse({"error": "No stories provided."}, status_code=400)
 
     demo.check_stories(stories)
+    demo.embed_spend.check(ws.id)
     demo.check(ws.id not in _analyzing, "Your last set of stories is still being analyzed. Wait for it to finish.")
 
     try:
-        embed_clt = get_embed_client(model_override=body.embed_model)
+        embed_clt = get_embed_client(model_override=body.embed_model, on_tokens=demo.embed_meter(ws))
     except Exception as e:
         return JSONResponse({"error": f"Embedding provider not configured: {e}"}, status_code=500)
     try:
@@ -1035,8 +1039,8 @@ async def get_book_file(book_id: str, kind: str, ws: store.Workspace = Depends(c
     """Serve one of a book's output files by book id. Replaces the old static
     mount of the whole output/ directory, which let any client that could
     reach the server list-guess stems and read full source text, library.json,
-    and the research agent's sandbox. The app still has no authentication, so
-    keep it bound to 127.0.0.1."""
+    and the research agent's sandbox. Outside the hosted demo (demo.py) the app
+    has no authentication, so keep it bound to 127.0.0.1."""
     rec = ws.get_book(book_id)
     if not rec:
         return JSONResponse({"error": "Beat book not found."}, status_code=404)

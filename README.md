@@ -110,6 +110,7 @@ Then open [http://127.0.0.1:8000](http://127.0.0.1:8000).
 - [Inline citations and embeddings](docs/inline-citations-embeddings.md)
 - [Story extraction](docs/story-extraction.md)
 - [Student guide](docs/student-guide.md) and [instructor checklist](docs/instructor-checklist.md)
+- [Hosting a demo](docs/hosting.md): opening the app to people with an invite code, on their own Anthropic keys
 - [Changelog](docs/changelog.md)
 
 ---
@@ -150,6 +151,7 @@ Then open [http://127.0.0.1:8000](http://127.0.0.1:8000).
 beat-book/
 ├── app.py                      # Keeps `uvicorn app:app` working; the server is beatbook/app.py
 ├── beatbook/
+│   ├── demo.py                 # The hosted demo: invite gate, visitors' keys, limits, expiry
 │   ├── paths.py                # Where data lives (DATA_DIR)
 │   ├── app.py                  # FastAPI server — ingest, process, /books, WS, lifespan worker
 │   ├── corpus/
@@ -186,7 +188,7 @@ beat-book/
 │       ├── chat_provider.py    # Anthropic and Ollama chat providers behind one interface
 │       ├── claude_client.py    # Shared Anthropic config — models, timeouts, rate-limit backoff
 │       ├── model_caps.py       # What each Claude model accepts: effort, thinking, forced tools
-│       ├── embed_client.py     # OpenAI and Ollama embedding clients
+│       ├── embed_client.py     # OpenAI, Jina and Ollama embedding clients
 │       ├── embed_cache.py      # Disk cache for embeddings, keyed by model and text
 │       ├── web_search.py       # Ollama search, for research on Ollama models
 │       └── env_settings.py     # Loads .env and records shell overrides
@@ -196,6 +198,7 @@ beat-book/
 │   ├── reader.js               # Inline beat-book reader (citations, source panel, section nav)
 │   ├── reader-html.js          # Reader helpers with no state: escaping, the HTML sanitizer, story text
 │   ├── build-record.js         # The "How this book was made" timeline
+│   ├── demo.js, demo.css       # The hosted demo's screens
 │   ├── base.css                # Design tokens in :root, reset
 │   ├── create.css              # The New Beat Book screens
 │   ├── shell.css               # Sidebar, library, search
@@ -203,6 +206,8 @@ beat-book/
 │   └── vendor/marked.min.js    # Vendored Markdown renderer
 ├── tests/                      # pytest suite, no API calls: `make test`. Shared stand-ins are in tests/helpers.py
 ├── evals/research_eval.py      # Evaluation: fixed corpora, repeated runs, targets
+├── evals/embedding_check.py    # Compares embedding providers on a book you have
+├── Dockerfile, fly.toml        # The hosted demo (docs/hosting.md)
 ├── docs/                       # Architecture deep-dives
 ├── requirements.txt            # Python dependencies
 ├── requirements-dev.txt        # pytest and pyflakes, for `make test` and `make lint`
