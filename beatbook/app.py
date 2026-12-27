@@ -123,6 +123,7 @@ from beatbook.providers.embed_client import (
     list_ollama_models,
 )
 from beatbook.providers.chat_provider import ChatProvider, get_chat_provider
+from beatbook import demo
 from beatbook.jobs.egress import egress_summary
 from beatbook.writing import custom_instructions
 from beatbook.library import source_groups
@@ -168,6 +169,7 @@ def current_workspace(conn: HTTPConnection) -> store.Workspace:
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
     global job_queue, _worker_task
+    demo.configure()
     _open_library(store.DEFAULT)
     for ws in store.all_workspaces():
         _open_library(ws)
@@ -186,6 +188,11 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Beat Book Builder", lifespan=lifespan)
+
+
+@app.exception_handler(demo.KeyRequired)
+async def key_required(_request, exc: demo.KeyRequired):
+    return JSONResponse({"error": str(exc), "code": "key"}, status_code=401)
 
 # Files in flight per /ingest request. Each long file also reads up to
 # NORMALIZE_CONCURRENCY windows at once, so this bounds the Claude calls
@@ -297,6 +304,22 @@ async def embed_config():
         result["models"] = [{"name": model}]
         result["default_model"] = model
     return JSONResponse(result)
+
+
+@app.post("/api/check-key")
+async def check_key(anthropic_key: str = Depends(demo.anthropic_key)):
+    """Whether Anthropic accepts the visitor's key. Listing models is free."""
+    import anthropic
+    client = anthropic.Anthropic(api_key=anthropic_key, timeout=15.0, max_retries=1)
+    try:
+        await asyncio.to_thread(client.models.list, limit=1)
+    except (anthropic.AuthenticationError, anthropic.PermissionDeniedError):
+        return JSONResponse({"error": "Anthropic did not accept that key. Check it and try again.",
+                             "code": "key"}, status_code=401)
+    except anthropic.AnthropicError as e:
+        return JSONResponse({"error": f"Could not reach Anthropic to check the key ({type(e).__name__}). "
+                                      "Try again in a minute."}, status_code=502)
+    return JSONResponse({"ok": True})
 
 
 @app.get("/api/egress-plan")
@@ -419,9 +442,9 @@ async def ingest_start(
     files: List[UploadFile] = File(default_factory=list),
     urls: str = Form(""),
     ws: store.Workspace = Depends(current_workspace),
+    anthropic_key: str = Depends(demo.anthropic_key),
 ):
     """Start ingest in the background and return a job id."""
-    anthropic_key = os.environ.get("ANTHROPIC_API_KEY", "")
     chat_provider_name = os.environ.get("CHAT_PROVIDER", "anthropic").strip().lower()
     if not anthropic_key and chat_provider_name == "anthropic":
         return JSONResponse(
@@ -478,7 +501,8 @@ async def ingest_stream(job_id: str, ws: store.Workspace = Depends(current_works
 
 
 @app.post("/process")
-async def process(body: ProcessRequest, ws: store.Workspace = Depends(current_workspace)):
+async def process(body: ProcessRequest, ws: store.Workspace = Depends(current_workspace),
+                  anthropic_key: str = Depends(demo.anthropic_key)):
     """Run the embedding + clustering pipeline on a confirmed list of stories.
     Streams SSE progress events, terminates with a session_id the frontend can
     open over WebSocket for the agent conversation."""
@@ -494,7 +518,7 @@ async def process(body: ProcessRequest, ws: store.Workspace = Depends(current_wo
     except Exception as e:
         return JSONResponse({"error": f"Embedding provider not configured: {e}"}, status_code=500)
     try:
-        chat_pvd = get_chat_provider()
+        chat_pvd = get_chat_provider(api_key=anthropic_key or None)
     except Exception as e:
         return JSONResponse({"error": f"Chat provider not configured: {e}"}, status_code=500)
 
@@ -1003,7 +1027,8 @@ async def download_book_docx(book_id: str, ws: store.Workspace = Depends(current
 
 
 @app.post("/books")
-async def create_book_endpoint(body: CreateBookRequest, ws: store.Workspace = Depends(current_workspace)):
+async def create_book_endpoint(body: CreateBookRequest, ws: store.Workspace = Depends(current_workspace),
+                               anthropic_key: str = Depends(demo.anthropic_key)):
     """Enqueue a beat book for background generation. Returns immediately with a
     book_id; progress streams over WS /ws/books/{book_id}."""
     sess = sessions.get(body.session_id)
@@ -1042,7 +1067,8 @@ async def create_book_endpoint(body: CreateBookRequest, ws: store.Workspace = De
         folder_id=body.folder_id,
     )
 
-    job = BookJob(book_id=rec["id"], workspace=ws, pipeline_result=pr, selected_topics=selected, style=style,
+    job = BookJob(book_id=rec["id"], workspace=ws, anthropic_key=anthropic_key,
+                  pipeline_result=pr, selected_topics=selected, style=style,
                   target_words=target_words, embed_model=sess.embed_model, web_research=body.web_research,
                   custom_instructions=instructions)
     book_jobs[rec["id"]] = job
@@ -1053,7 +1079,9 @@ async def create_book_endpoint(body: CreateBookRequest, ws: store.Workspace = De
 
 
 @app.post("/books/{book_id}/updates")
-async def update_book_endpoint(book_id: str, body: UpdateBookRequest, ws: store.Workspace = Depends(current_workspace)):
+async def update_book_endpoint(book_id: str, body: UpdateBookRequest,
+                               ws: store.Workspace = Depends(current_workspace),
+                               anthropic_key: str = Depends(demo.anthropic_key)):
     """Enqueue an update to a finished book: add stories to it, or rerun web
     research on it. Returns at once; progress streams over WS /ws/books/{id}.
     The book stays readable, and unchanged, until the update has succeeded."""
@@ -1082,7 +1110,8 @@ async def update_book_endpoint(book_id: str, body: UpdateBookRequest, ws: store.
             status_code=409)
 
     ws.update_book(book_id, status="updating", update_error="")
-    job = BookJob(book_id=book_id, workspace=ws, kind=body.kind, new_stories=stories if body.kind == "stories" else None,
+    job = BookJob(book_id=book_id, workspace=ws, anthropic_key=anthropic_key,
+                  kind=body.kind, new_stories=stories if body.kind == "stories" else None,
                   style=rec.get("style") or "narrative", status="updating")
     book_jobs[book_id] = job
     if job_queue is not None:

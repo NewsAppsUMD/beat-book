@@ -23,7 +23,6 @@ from a worker thread.
 from __future__ import annotations
 
 import asyncio
-import os
 import traceback
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, List, Optional
@@ -49,6 +48,8 @@ _MAX_BUFFER = 4000
 class BookJob:
     book_id: str
     workspace: store.Workspace = store.DEFAULT   # the library the book is in
+    # Whose key pays for the job. Dropped when it ends; repr=False keeps it out of tracebacks.
+    anthropic_key: str = field(default="", repr=False)
     pipeline_result: Any = None              # PipelineResult; nulled after run
     selected_topics: List[str] = field(default_factory=list)
     style: str = "narrative"
@@ -106,7 +107,7 @@ async def generation_worker(job_queue: asyncio.Queue, book_jobs: dict) -> None:
             emit = make_emit(job)
             updating = job.kind != "build"
             job.status = "updating" if updating else "generating"
-            anthropic_key = os.environ.get("ANTHROPIC_API_KEY", "")
+            anthropic_key, job.anthropic_key = job.anthropic_key, ""
             if updating:
                 try:
                     await run_update(
