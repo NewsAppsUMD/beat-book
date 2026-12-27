@@ -16,6 +16,7 @@ import os
 from typing import Any, Dict, List
 from urllib.parse import urlparse
 
+from beatbook import demo
 from beatbook.providers.embed_client import get_embed_provider, get_ollama_host
 
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0", "host.docker.internal"}
@@ -64,6 +65,15 @@ def egress_plan(web_research: bool = True) -> List[Dict[str, Any]]:
         research_search_note = "Searches run at Anthropic"
 
     rows: List[Dict[str, Any]] = []
+    if demo.enabled():
+        rows.append({
+            "stage": "Keep your stories and books",
+            "phase": "ingest",
+            "sends": "Everything you upload and every book made from it, until you delete them or "
+                     f"{demo.limit('WORKSPACE_DAYS')} days pass without a visit",
+            "content": "full_text",
+            "to": {"host": "this server", "service": "Beat Book demo", "local": True},
+        })
     if firecrawl:
         rows.append({
             "stage": "Parse PDFs and URLs",
@@ -117,7 +127,8 @@ def egress_plan(web_research: bool = True) -> List[Dict[str, Any]]:
             "phase": "generate",
             "sends": "The full draft beat book, not the source stories, plus the text of "
                      "web pages it reads. " + research_search_note
-                     + "; pages are fetched " + ("by Firecrawl" if firecrawl else "from this machine"),
+                     + "; pages are fetched " + ("by Firecrawl" if firecrawl
+                                                 else "from this demo's server" if demo.enabled() else "from this machine"),
             "content": "derived",
             "to": research_to,
         },
@@ -157,4 +168,4 @@ def egress_summary(web_research: bool = True) -> Dict[str, Any]:
         r["to"]["host"] for r in rows
         if r["content"] == "full_text" and not r["to"]["local"]
     })
-    return {"rows": rows, "full_text_leaves_machine_to": off_machine_full_text}
+    return {"rows": rows, "full_text_leaves_machine_to": off_machine_full_text, "hosted": demo.enabled()}

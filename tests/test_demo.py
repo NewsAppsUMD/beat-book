@@ -361,3 +361,13 @@ def test_caches_are_trimmed(tmp_path, monkeypatch):
     os.utime(pf._cache_path("https://a.example"), (0, 0))
     pf.trim_cache()
     assert [json.loads(f.read_text())["fetched_at"] > 0 for f in (tmp_path / "p").iterdir()] == [True]
+
+
+def test_the_demo_says_that_the_server_keeps_your_material(monkeypatch):
+    from beatbook.jobs.egress import egress_summary
+    monkeypatch.delenv("DEMO_MODE", raising=False)
+    assert not egress_summary()["hosted"] and "Keep your stories and books" not in str(egress_summary())
+    monkeypatch.setenv("DEMO_MODE", "1")
+    hosted = egress_summary()
+    assert hosted["hosted"] and hosted["rows"][0]["stage"] == "Keep your stories and books"
+    assert "this machine" not in str(hosted["rows"])
